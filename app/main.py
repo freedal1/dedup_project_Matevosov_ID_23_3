@@ -11,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db, init_db
-from app.models import DuplicateGroup, FileBlob, FileRecord, GroupType, Project
-from app.services.dedup_engine import analyze_project_duplicates
+from app.models import DuplicateGroup, FileBlob, FileRecord, Project
+from app.services.dedup_engine import analyze_project_duplicates, execute_deduplication
 from app.services.storage_service import save_uploaded_files, scan_directory_into_project
 
 
@@ -53,9 +53,10 @@ def healthcheck() -> dict[str, str]:
 def root() -> dict[str, str]:
     return {
         "project": settings.app_name,
-        "stage": "10.10-12.11 (exact duplicates + CAS ref_count)",
+        "stage": "10.10-19.11 (similar files, versions & deduplicate rules)",
         "upload_ui": "/upload",
         "duplicates_ui": "/duplicates",
+        "deduplicate_ui": "/deduplicate",
     }
 
 
@@ -122,28 +123,15 @@ def upload_scan_submit(
     return RedirectResponse(url=f"/upload?project_id={proj.id}&message={msg}", status_code=302)
 
 
-@app.get("/duplicates", response_class=HTMLResponse)
-def duplicates_page(
-    request: Request,
-    project_id: Optional[int] = None,
-    message: Optional[str] = None,
-    db: Session = Depends(get_db),
-):
-    projects = db.query(Project).order_by(Project.id.asc()).all()
-    selected = (
-        db.query(Project).filter(Project.id == project_id).first()
-        if project_id
-        else (projects[0] if projects else None)
-    )
+def _load_groups_payload(db: Session, project: Optional[Project]):
     blobs = db.query(FileBlob).order_by(FileBlob.id.asc()).all()
     blob_refs = {b.id: b.ref_count for b in blobs}
-
     groups_payload = []
     reclaimable_total = 0
-    if selected:
+    if project:
         groups = (
             db.query(DuplicateGroup)
-            .filter(DuplicateGroup.project_id == selected.id, DuplicateGroup.group_type == GroupType.EXACT.value)
+            .filter(DuplicateGroup.project_id == project.id)
             .order_by(DuplicateGroup.id.asc())
             .all()
         )
@@ -156,7 +144,24 @@ def duplicates_page(
                 .all()
             )
             groups_payload.append({"group": g, "files": g_files, "blob_refs": blob_refs})
+    return groups_payload, reclaimable_total
 
+
+@app.get("/duplicates", response_class=HTMLResponse)
+def duplicates_page(
+    request: Request,
+    project_id: Optional[int] = None,
+    similarity_threshold: float = 0.75,
+    message: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    projects = db.query(Project).order_by(Project.id.asc()).all()
+    selected = (
+        db.query(Project).filter(Project.id == project_id).first()
+        if project_id
+        else (projects[0] if projects else None)
+    )
+    groups_payload, _ = _load_groups_payload(db, selected)
     return templates.TemplateResponse(
         request=request,
         name="duplicates.html",
@@ -164,8 +169,7 @@ def duplicates_page(
             "projects": projects,
             "selected_project": selected,
             "groups": groups_payload,
-            "blobs": blobs,
-            "reclaimable_kb": round(reclaimable_total / 1024, 2),
+            "similarity_threshold": similarity_threshold,
             "message": message,
         },
     )
@@ -174,8 +178,74 @@ def duplicates_page(
 @app.post("/duplicates/analyze")
 def duplicates_analyze_submit(
     project_id: int = Form(...),
+    similarity_threshold: float = Form(0.75),
+    include_similar: Optional[str] = Form(None),
     db: Session = Depends(get_db),
 ):
-    groups = analyze_project_duplicates(db, project_id=project_id, include_similar=False)
-    msg = f"Найдено групп точных дубликатов: {len(groups)}"
-    return RedirectResponse(url=f"/duplicates?project_id={project_id}&message={msg}", status_code=302)
+    groups = analyze_project_duplicates(
+        db,
+        project_id=project_id,
+        similarity_threshold=similarity_threshold,
+        include_similar=(include_similar is not None),
+    )
+    msg = f"Найдено групп (точных и похожих): {len(groups)}"
+    return RedirectResponse(
+        url=f"/duplicates?project_id={project_id}&similarity_threshold={similarity_threshold}&message={msg}",
+        status_code=302,
+    )
+
+
+@app.get("/deduplicate", response_class=HTMLResponse)
+def deduplicate_page(
+    request: Request,
+    project_id: Optional[int] = None,
+    message: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    projects = db.query(Project).order_by(Project.id.asc()).all()
+    selected = (
+        db.query(Project).filter(Project.id == project_id).first()
+        if project_id
+        else (projects[0] if projects else None)
+    )
+    groups_payload, reclaimable_total = _load_groups_payload(db, selected)
+    return templates.TemplateResponse(
+        request=request,
+        name="deduplicate.html",
+        context={
+            "projects": projects,
+            "selected_project": selected,
+            "groups": groups_payload,
+            "reclaimable_kb": round(reclaimable_total / 1024, 2),
+            "message": message,
+        },
+    )
+
+
+@app.post("/deduplicate/execute")
+def deduplicate_execute_submit(
+    project_id: int = Form(...),
+    mode: str = Form("dry_run"),
+    similarity_threshold: float = Form(0.75),
+    include_similar: Optional[str] = Form(None),
+    db: Session = Depends(get_db),
+):
+    analyze_project_duplicates(
+        db,
+        project_id=project_id,
+        similarity_threshold=similarity_threshold,
+        include_similar=(include_similar is not None),
+    )
+    op = execute_deduplication(
+        db,
+        project_id=project_id,
+        user_id=None,
+        mode=mode,
+        include_similar=(include_similar is not None),
+    )
+    saved_kb = round(op.saved_bytes / 1024, 2)
+    msg = f"Операция #{op.id} выполнена ({op.mode}). Освобождено: {saved_kb} КБ"
+    return RedirectResponse(
+        url=f"/deduplicate?project_id={project_id}&message={msg}",
+        status_code=302,
+    )

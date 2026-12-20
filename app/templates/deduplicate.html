@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Правила и выполнение дедупликации — ПроектныйАрхив</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f5; color: #162420; }
+    .layout { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+    .sidebar { background: #0d2b22; color: #e9f2ee; padding: 24px 18px; }
+    .brand { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .subtitle { font-size: 12px; color: #9ab3aa; margin-bottom: 28px; }
+    .nav-item { display: block; padding: 10px 12px; border-radius: 8px; color: #dbe7e2; text-decoration: none; margin-bottom: 6px; }
+    .nav-item.active { background: rgba(255,255,255,0.14); font-weight: 600; color: #fff; }
+    .main { padding: 28px 36px; max-width: 1120px; }
+    .card { background: #fff; border: 1px solid #dce3df; border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    p.desc { margin: 0 0 14px; color: #54665f; font-size: 14px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    select, input[type="number"], button { padding: 9px 14px; border-radius: 8px; font-size: 14px; }
+    select, input[type="number"] { border: 1px solid #c5d0ca; background: #fff; }
+    button { border: none; background: #104535; color: #fff; font-weight: 600; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #e7ece9; }
+    th { color: #52645d; font-size: 12px; text-transform: uppercase; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge.exact { background: #e3f0ea; color: #0f4c38; }
+    .badge.similar { background: #fef3dc; color: #8c5a00; }
+    .alert { padding: 12px 16px; border-radius: 8px; background: #e6f4ee; color: #0e4a35; margin-bottom: 18px; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">ПроектныйАрхив</div>
+      <div class="subtitle">Хранилище проектной организации</div>
+      <a class="nav-item" href="/upload">Загрузка и скан</a>
+      <a class="nav-item" href="/duplicates">Поиск дубликатов</a>
+      <a class="nav-item active" href="/deduplicate">Правила дедупликации</a>
+    </aside>
+    <main class="main">
+      <h1>Правила и выполнение дедупликации</h1>
+      <p class="desc">Настройка порога сходства (difflib по содержимому, имени и размеру), учёт похожих версий и безопасная замена точных дубликатов ссылками.</p>
+      {% if message %}<div class="alert">{{ message }}</div>{% endif %}
+
+      <div class="card">
+        <h2>Запуск дедупликации по проекту {% if selected_project %}«{{ selected_project.name }}»{% endif %}</h2>
+        <p class="desc">Потенциально освобождаемый объём: <strong>{{ reclaimable_kb }} КБ</strong>. Актуальная версия документа сохраняется автоматически.</p>
+        <form action="/deduplicate/execute" method="post">
+          <div class="row">
+            <select name="project_id" required>
+              {% for p in projects %}
+                <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
+              {% endfor %}
+            </select>
+            <select name="mode">
+              <option value="dry_run">Только расчёт отчёта (dry_run)</option>
+              <option value="link_replace">Заменить дубликаты ссылками (link_replace)</option>
+            </select>
+            <label>Порог сходства:
+              <input type="number" name="similarity_threshold" step="0.05" min="0.5" max="1.0" value="0.75" style="width: 82px;" />
+            </label>
+            <label><input type="checkbox" name="include_similar" value="1" checked /> Учитывать похожие версии</label>
+            <button type="submit">Выполнить</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Группы дубликатов и версий в проекте</h2>
+        <table>
+          <thead>
+            <tr><th>ID группы</th><th>Тип</th><th>Файлов</th><th>Сходство</th><th>Потенциал экономии</th><th>Статус</th></tr>
+          </thead>
+          <tbody>
+            {% for item in groups %}
+              <tr>
+                <td>#{{ item.group.id }}</td>
+                <td>
+                  {% if item.group.group_type == 'exact' %}
+                    <span class="badge exact">Точный дубликат</span>
+                  {% else %}
+                    <span class="badge similar">Похожие версии</span>
+                  {% endif %}
+                </td>
+                <td>{{ item.files|length }}</td>
+                <td>{{ (item.group.similarity_score * 100)|round(0)|int }}%</td>
+                <td>{{ (item.group.reclaimable_bytes / 1024)|round(2) }} КБ</td>
+                <td>{{ item.group.status }}</td>
+              </tr>
+            {% else %}
+              <tr><td colspan="6">Группы ещё не сформированы. Нажмите «Выполнить» или запустите анализ в разделе «Поиск дубликатов».</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

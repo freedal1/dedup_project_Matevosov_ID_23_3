@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models import (
     DedupOperation,
     DuplicateGroup,
@@ -18,13 +20,13 @@ from app.services.similarity import compute_similarity, version_rank
 
 
 def _select_canonical_file(files: List[FileRecord]) -> FileRecord:
-    """Выбирает эталонную копию: приоритет у is_latest_version, затем ранг версии и меньший id."""
+    """Выбирает актуальную (эталонную) копию: приоритет у ранга версии, даты и меньшего id."""
     return sorted(
         files,
         key=lambda f: (
-            0 if f.is_latest_version else 1,
             -version_rank(f.version_tag)[0],
             -version_rank(f.version_tag)[1],
+            -(f.updated_at.timestamp() if f.updated_at else 0.0),
             f.id,
         ),
     )[0]
@@ -42,13 +44,20 @@ def _sync_blob_ref_counts(db: Session) -> None:
         blob.ref_count = counts.get(blob.id, 0)
 
 
+def _blob_path_for(rec: FileRecord, blobs_map: Dict[int, FileBlob]) -> Optional[Path]:
+    if not rec.blob_id or rec.blob_id not in blobs_map:
+        return None
+    blob = blobs_map[rec.blob_id]
+    return settings.storage_dir / blob.storage_path
+
+
 def analyze_project_duplicates(
     db: Session,
     project_id: int,
     similarity_threshold: float = 0.75,
     include_similar: bool = True,
 ) -> List[DuplicateGroup]:
-    """Группирует точные дубликаты по (size_bytes, sha256_hash) и похожие версии файлов."""
+    """Группирует точные дубликаты (размер + SHA-256) и похожие версии (имя, размер, содержимое)."""
     files = (
         db.query(FileRecord)
         .filter(FileRecord.project_id == project_id)
@@ -75,6 +84,8 @@ def analyze_project_duplicates(
         if len(group_files) < 2:
             continue
         canonical = _select_canonical_file(group_files)
+        for f in group_files:
+            f.is_latest_version = f.id == canonical.id
         reclaimable = sum(f.size_bytes for f in group_files if f.id != canonical.id)
         grp = DuplicateGroup(
             project_id=project_id,
@@ -90,8 +101,9 @@ def analyze_project_duplicates(
             grouped_file_ids.add(f.id)
         created_groups.append(grp)
 
-    # 2. Похожие редакции по нормализованному имени (опционально)
+    # 2. Похожие файлы и версии (difflib по содержимому, нормализованное имя и размер)
     if include_similar:
+        blobs_map = {b.id: b for b in db.query(FileBlob).all()}
         remaining = [f for f in files if f.id not in grouped_file_ids]
         visited = set()
         for i, base in enumerate(remaining):
@@ -99,10 +111,20 @@ def analyze_project_duplicates(
                 continue
             cluster = [base]
             scores = []
+            base_path = _blob_path_for(base, blobs_map)
             for other in remaining[i + 1 :]:
                 if other.id in visited or other.extension != base.extension:
                     continue
-                score = compute_similarity(base.filename, other.filename)
+                other_path = _blob_path_for(other, blobs_map)
+                score = compute_similarity(
+                    base.filename,
+                    other.filename,
+                    size_a=base.size_bytes,
+                    size_b=other.size_bytes,
+                    path_a=base_path,
+                    path_b=other_path,
+                    extension=base.extension,
+                )
                 if score >= similarity_threshold:
                     cluster.append(other)
                     scores.append(score)
@@ -113,11 +135,12 @@ def analyze_project_duplicates(
             canonical = _select_canonical_file(cluster)
             for f in cluster:
                 f.is_latest_version = f.id == canonical.id
+            reclaimable_preview = sum(f.size_bytes for f in cluster if f.id != canonical.id)
             grp = DuplicateGroup(
                 project_id=project_id,
                 group_type=GroupType.SIMILAR.value,
                 similarity_score=round(min(scores), 4) if scores else similarity_threshold,
-                reclaimable_bytes=0,
+                reclaimable_bytes=reclaimable_preview,
                 status="detected",
             )
             db.add(grp)
