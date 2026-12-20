@@ -37,11 +37,11 @@
       <a class="nav-item" href="/upload">Загрузка и скан</a>
       <a class="nav-item active" href="/duplicates">Поиск дубликатов</a>
       <a class="nav-item" href="/deduplicate">Правила дедупликации</a>
+      <a class="nav-item" href="/operations">Операции и откат</a>
     </aside>
     <main class="main">
       <h1>Поиск дубликатов и версий</h1>
       {% if message %}<div class="alert">{{ message }}</div>{% endif %}
-
       <div class="card">
         <form action="/duplicates/analyze" method="post" class="row">
           <select name="project_id" required>
@@ -58,7 +58,6 @@
           <button type="submit">Запустить анализ</button>
         </form>
       </div>
-
       {% for item in groups %}
         <div class="card">
           <div class="row" style="justify-content: space-between; margin-bottom: 10px;">
@@ -82,10 +81,7 @@
                   <td>{{ f.filename }}</td>
                   <td><code>{{ f.logical_path }}</code></td>
                   <td>{{ f.size_bytes }} Б</td>
-                  <td>
-                    {{ f.version_tag }}
-                    {% if f.is_latest_version %}<span class="badge latest">Актуальная</span>{% endif %}
-                  </td>
+                  <td>{{ f.version_tag }} {% if f.is_latest_version %}<span class="badge latest">Актуальная</span>{% endif %}</td>
                   <td>{{ item.blob_refs.get(f.blob_id, "—") }}</td>
                 </tr>
               {% endfor %}

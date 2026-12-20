@@ -11,8 +11,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db, init_db
-from app.models import DuplicateGroup, FileBlob, FileRecord, Project
-from app.services.dedup_engine import analyze_project_duplicates, execute_deduplication
+from app.models import DedupOperation, DuplicateGroup, FileBlob, FileRecord, Project
+from app.services.dedup_engine import (
+    analyze_project_duplicates,
+    execute_deduplication,
+    rollback_operation,
+)
 from app.services.storage_service import save_uploaded_files, scan_directory_into_project
 
 
@@ -53,10 +57,11 @@ def healthcheck() -> dict[str, str]:
 def root() -> dict[str, str]:
     return {
         "project": settings.app_name,
-        "stage": "10.10-19.11 (similar files, versions & deduplicate rules)",
+        "stage": "10.10-26.11 (deduplication modes, saved bytes & rollback)",
         "upload_ui": "/upload",
         "duplicates_ui": "/duplicates",
         "deduplicate_ui": "/deduplicate",
+        "operations_ui": "/operations",
     }
 
 
@@ -225,7 +230,7 @@ def deduplicate_page(
 @app.post("/deduplicate/execute")
 def deduplicate_execute_submit(
     project_id: int = Form(...),
-    mode: str = Form("dry_run"),
+    mode: str = Form("report_only"),
     similarity_threshold: float = Form(0.75),
     include_similar: Optional[str] = Form(None),
     db: Session = Depends(get_db),
@@ -244,8 +249,57 @@ def deduplicate_execute_submit(
         include_similar=(include_similar is not None),
     )
     saved_kb = round(op.saved_bytes / 1024, 2)
-    msg = f"Операция #{op.id} выполнена ({op.mode}). Освобождено: {saved_kb} КБ"
+    msg = f"Операция #{op.id} выполнена ({op.mode}). Сэкономлено: {saved_kb} КБ"
     return RedirectResponse(
-        url=f"/deduplicate?project_id={project_id}&message={msg}",
+        url=f"/operations?project_id={project_id}&message={msg}",
         status_code=302,
     )
+
+
+@app.get("/operations", response_class=HTMLResponse)
+def operations_page(
+    request: Request,
+    project_id: Optional[int] = None,
+    message: Optional[str] = None,
+    error: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    projects = db.query(Project).order_by(Project.id.asc()).all()
+    selected = (
+        db.query(Project).filter(Project.id == project_id).first()
+        if project_id
+        else (projects[0] if projects else None)
+    )
+    query = db.query(DedupOperation)
+    if selected:
+        query = query.filter(DedupOperation.project_id == selected.id)
+    operations = query.order_by(DedupOperation.id.desc()).all()
+
+    total_saved = sum(op.saved_bytes for op in operations if op.status == "completed")
+    total_duplicates = sum(op.duplicates_found for op in operations)
+    return templates.TemplateResponse(
+        request=request,
+        name="operations.html",
+        context={
+            "projects": projects,
+            "selected_project": selected,
+            "operations": operations,
+            "total_saved_kb": round(total_saved / 1024, 2),
+            "total_duplicates": total_duplicates,
+            "message": message,
+            "error": error,
+        },
+    )
+
+
+@app.post("/operations/{operation_id}/rollback")
+def operation_rollback_submit(
+    operation_id: int,
+    db: Session = Depends(get_db),
+):
+    op = db.query(DedupOperation).filter(DedupOperation.id == operation_id).first()
+    ok = rollback_operation(db, operation_id)
+    project_qs = f"?project_id={op.project_id}&" if op else "?"
+    if ok:
+        return RedirectResponse(url=f"/operations{project_qs}message=Операция+%23{operation_id}+откачена", status_code=302)
+    return RedirectResponse(url=f"/operations{project_qs}error=Не+удалось+откатить+операцию+%23{operation_id}", status_code=302)

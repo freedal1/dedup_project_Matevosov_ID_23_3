@@ -24,6 +24,7 @@ class GroupType(str, Enum):
 
 
 class OperationMode(str, Enum):
+    REPORT_ONLY = "report_only"
     DRY_RUN = "dry_run"
     LINK_REPLACE = "link_replace"
     ROLLBACK = "rollback"
@@ -117,7 +118,7 @@ class DedupOperation(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
     executed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
-    mode: Mapped[str] = mapped_column(String(24), nullable=False)  # dry_run | link_replace
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)  # report_only | link_replace
     processed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     duplicates_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     saved_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

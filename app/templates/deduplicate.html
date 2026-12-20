@@ -38,15 +38,15 @@
       <a class="nav-item" href="/upload">Загрузка и скан</a>
       <a class="nav-item" href="/duplicates">Поиск дубликатов</a>
       <a class="nav-item active" href="/deduplicate">Правила дедупликации</a>
+      <a class="nav-item" href="/operations">Операции и откат</a>
     </aside>
     <main class="main">
       <h1>Правила и выполнение дедупликации</h1>
-      <p class="desc">Настройка порога сходства (difflib по содержимому, имени и размеру), учёт похожих версий и безопасная замена точных дубликатов ссылками.</p>
+      <p class="desc">Режимы <code>report_only</code> (расчёт отчёта без изменений) и <code>link_replace</code> (замена дубликатов ссылками на CAS-блок с возможностью отката).</p>
       {% if message %}<div class="alert">{{ message }}</div>{% endif %}
-
       <div class="card">
         <h2>Запуск дедупликации по проекту {% if selected_project %}«{{ selected_project.name }}»{% endif %}</h2>
-        <p class="desc">Потенциально освобождаемый объём: <strong>{{ reclaimable_kb }} КБ</strong>. Актуальная версия документа сохраняется автоматически.</p>
+        <p class="desc">Потенциально освобождаемый объём: <strong>{{ reclaimable_kb }} КБ</strong>.</p>
         <form action="/deduplicate/execute" method="post">
           <div class="row">
             <select name="project_id" required>
@@ -55,8 +55,8 @@
               {% endfor %}
             </select>
             <select name="mode">
-              <option value="dry_run">Только расчёт отчёта (dry_run)</option>
-              <option value="link_replace">Заменить дубликаты ссылками (link_replace)</option>
+              <option value="report_only">Только отчёт (report_only)</option>
+              <option value="link_replace">Заменить ссылками (link_replace)</option>
             </select>
             <label>Порог сходства:
               <input type="number" name="similarity_threshold" step="0.05" min="0.5" max="1.0" value="0.75" style="width: 82px;" />
@@ -66,7 +66,6 @@
           </div>
         </form>
       </div>
-
       <div class="card">
         <h2>Группы дубликатов и версий в проекте</h2>
         <table>
@@ -90,7 +89,7 @@
                 <td>{{ item.group.status }}</td>
               </tr>
             {% else %}
-              <tr><td colspan="6">Группы ещё не сформированы. Нажмите «Выполнить» или запустите анализ в разделе «Поиск дубликатов».</td></tr>
+              <tr><td colspan="6">Группы ещё не сформированы.</td></tr>
             {% endfor %}
           </tbody>
         </table>
