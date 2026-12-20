@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="kpi-grid">
+  <div class="kpi-card">
+    <div class="kpi-label">Исходный объём</div>
+    <div class="kpi-value">{{ "%.2f"|format((metrics.total_logical_bytes or 0)/1024) }} КБ</div>
+    <div class="kpi-hint">Всего файлов: {{ metrics.total_files or 0 }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Уникальные данные</div>
+    <div class="kpi-value">{{ "%.2f"|format((metrics.unique_physical_bytes or 0)/1024) }} КБ</div>
+    <div class="kpi-hint">Уникальных хешей: {{ metrics.unique_blobs or 0 }}</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Потенциал экономии</div>
+    <div class="kpi-value">{{ "%.2f"|format((metrics.reclaimable_bytes or 0)/1024) }} КБ</div>
+    <div class="kpi-hint">Доля: {{ metrics.savings_pct or 0 }}%</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Фактически освобождено</div>
+    <div class="kpi-value">{{ "%.2f"|format((metrics.actually_saved_bytes or 0)/1024) }} КБ</div>
+    <div class="kpi-hint">По завершённым операциям</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2 class="card-title">График экономии места по проекту</h2>
+    {% if selected_project %}
+    <a href="/reports/export.csv?project_id={{ selected_project.id }}" class="btn btn-secondary btn-sm">Выгрузить отчёт CSV</a>
+    {% endif %}
+  </div>
+  {% if chart_url %}
+  <img src="{{ chart_url }}" alt="График экономии места" style="max-width:100%; border:1px solid var(--border-color); border-radius:var(--radius-sm);">
+  {% else %}
+  <p style="font-size:13px; color:var(--ink-muted); margin:0;">Недостаточно данных для построения графика по выбранному проекту.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2 class="card-title" style="margin-bottom: 12px;">Разбивка по форматам файлов</h2>
+  {% if metrics.by_extension %}
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Формат</th>
+          <th>Файлов</th>
+          <th>Исходный объём</th>
+          <th>Уникальный объём</th>
+          <th>Избыточный объём</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in metrics.by_extension %}
+        <tr>
+          <td><span class="code-mono">{{ row.extension }}</span></td>
+          <td>{{ row.files_count }}</td>
+          <td>{{ "%.2f"|format((row.logical_bytes or 0)/1024) }} КБ</td>
+          <td>{{ "%.2f"|format((row.unique_bytes or 0)/1024) }} КБ</td>
+          <td>{{ "%.2f"|format((row.duplicate_bytes or 0)/1024) }} КБ</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p style="font-size:13px; color:var(--ink-muted); margin:0;">Данные по форматам отсутствуют.</p>
+  {% endif %}
+</div>
+{% endblock %}

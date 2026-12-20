@@ -1,139 +1,144 @@
-from __future__ import annotations
-
 import os
-from datetime import datetime
+import shutil
 from pathlib import Path
-from typing import List, Optional, Tuple
-
-from fastapi import UploadFile
+from typing import List, Optional
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
-from app.models import FileBlob, FileRecord, Project
-from app.services.hashing import blob_absolute_path, blob_relative_path, compute_sha256_bytes
-from app.services.similarity import extract_version_tag
+from app.core.config import BLOBS_PATH, PROJECTS_PATH
+from app.models import Project, FileRecord, FileBlob, DuplicateGroup
+from app.services.hashing import compute_sha256_bytes, compute_sha256_file
+from app.services.similarity import extract_base_name_and_version
 
 
-def _get_or_create_blob(
-    db: Session,
-    sha256_hash: str,
-    data: bytes,
-    blobs_dir: Optional[Path] = None,
-) -> Tuple[FileBlob, bool]:
-    target_blobs_dir = blobs_dir or settings.blobs_dir
+def get_or_create_blob(db: Session, sha256_hash: str, raw_bytes: bytes, ext: str) -> FileBlob:
     blob = db.query(FileBlob).filter(FileBlob.sha256_hash == sha256_hash).first()
     if blob:
         blob.ref_count += 1
-        db.flush()
-        return blob, False
+        db.add(blob)
+        return blob
 
-    abs_path = blob_absolute_path(target_blobs_dir, sha256_hash)
-    abs_path.parent.mkdir(parents=True, exist_ok=True)
-    if not abs_path.exists():
-        abs_path.write_bytes(data)
+    shard_dir = BLOBS_PATH / sha256_hash[:2]
+    shard_dir.mkdir(parents=True, exist_ok=True)
+    blob_file = shard_dir / f"{sha256_hash}{ext}"
+    if not blob_file.exists():
+        blob_file.write_bytes(raw_bytes)
 
     blob = FileBlob(
         sha256_hash=sha256_hash,
-        size_bytes=len(data),
-        storage_path=blob_relative_path(sha256_hash),
+        size_bytes=len(raw_bytes),
+        blob_path=str(blob_file),
         ref_count=1,
     )
     db.add(blob)
     db.flush()
-    return blob, True
+    return blob
 
 
-def store_file_bytes(
+def ingest_file_bytes(
     db: Session,
     project: Project,
     filename: str,
-    logical_path: str,
-    data: bytes,
-    blobs_dir: Optional[Path] = None,
-) -> Tuple[FileRecord, bool]:
-    sha256_hash = compute_sha256_bytes(data)
-    _, ext = os.path.splitext(filename)
-    version_tag = extract_version_tag(filename)
-    blob, is_new_blob = _get_or_create_blob(db, sha256_hash, data, blobs_dir=blobs_dir)
-    record = FileRecord(
+    raw_bytes: bytes,
+    logical_subpath: Optional[str] = None,
+) -> FileRecord:
+    p = Path(filename)
+    ext = p.suffix.lower()
+    sha256_hash = compute_sha256_bytes(raw_bytes)
+    _, ver_tag, _ = extract_base_name_and_version(filename)
+
+    proj_dir = Path(project.storage_dir)
+    proj_dir.mkdir(parents=True, exist_ok=True)
+    rel_path = logical_subpath or filename
+    phys_file = proj_dir / rel_path
+    phys_file.parent.mkdir(parents=True, exist_ok=True)
+    phys_file.write_bytes(raw_bytes)
+
+    blob = get_or_create_blob(db, sha256_hash, raw_bytes, ext)
+
+    rec = FileRecord(
         project_id=project.id,
         blob_id=blob.id,
         filename=filename,
-        logical_path=logical_path,
-        extension=ext.lower(),
-        size_bytes=len(data),
+        logical_path=rel_path,
+        physical_path=str(phys_file),
+        extension=ext,
+        size_bytes=len(raw_bytes),
         sha256_hash=sha256_hash,
-        version_tag=version_tag,
+        version_tag=ver_tag,
         is_latest_version=True,
         is_deduplicated=False,
-        updated_at=datetime.utcnow(),
     )
-    db.add(record)
+    existing_same_hash = (
+        db.query(FileRecord)
+        .filter(FileRecord.project_id == project.id, FileRecord.sha256_hash == sha256_hash)
+        .all()
+    )
+    for old_rec in existing_same_hash:
+        old_rec.is_latest_version = False
+        db.add(old_rec)
+    db.add(rec)
     db.commit()
-    db.refresh(record)
-    return record, is_new_blob
+    db.refresh(rec)
+    return rec
 
 
-async def save_uploaded_files(
-    db: Session,
-    project: Project,
-    section_name: str,
-    files: List[UploadFile],
-    blobs_dir: Optional[Path] = None,
-) -> dict:
-    clean_section = section_name.strip().strip("/\\") or "Общий_раздел"
-    saved_records: List[FileRecord] = []
-    new_blobs = 0
-    for upload in files:
-        if not upload.filename:
-            continue
-        data = await upload.read()
-        if not data:
-            continue
-        rec, is_new = store_file_bytes(
-            db=db,
-            project=project,
-            filename=upload.filename,
-            logical_path=f"{clean_section}/{upload.filename}",
-            data=data,
-            blobs_dir=blobs_dir,
-        )
-        saved_records.append(rec)
-        if is_new:
-            new_blobs += 1
-    return {
-        "saved_count": len(saved_records),
-        "new_blobs": new_blobs,
-        "reused_blobs": len(saved_records) - new_blobs,
+def scan_directory_into_project(db: Session, project: Project, directory: Path, base_rel_dir: Optional[Path] = None) -> List[FileRecord]:
+    imported: List[FileRecord] = []
+    if not directory.exists() or not directory.is_dir():
+        return imported
+
+    existing_paths = {
+        f.logical_path for f in db.query(FileRecord).filter(FileRecord.project_id == project.id).all()
     }
+    for root, _, files in os.walk(directory):
+        for fname in sorted(files):
+            full_path = Path(root) / fname
+            rel_root = base_rel_dir if (base_rel_dir and base_rel_dir.exists()) else directory
+            rel_path = str(full_path.relative_to(rel_root))
+            if rel_path in existing_paths:
+                continue
+            raw = full_path.read_bytes()
+            rec = ingest_file_bytes(db, project, fname, raw, logical_subpath=rel_path)
+            imported.append(rec)
+    return imported
 
 
-def scan_directory_into_project(
-    db: Session,
-    project: Project,
-    target_dir: Path,
-    blobs_dir: Optional[Path] = None,
-) -> dict:
-    if not target_dir.exists() or not target_dir.is_dir():
-        return {"scanned_count": 0, "new_blobs": 0, "reused_blobs": 0}
-    scanned = 0
-    new_blobs = 0
-    for path in sorted(target_dir.rglob("*")):
-        if not path.is_file() or path.name.startswith("."):
-            continue
-        _, is_new = store_file_bytes(
-            db=db,
-            project=project,
-            filename=path.name,
-            logical_path=path.relative_to(target_dir).as_posix(),
-            data=path.read_bytes(),
-            blobs_dir=blobs_dir,
-        )
-        scanned += 1
-        if is_new:
-            new_blobs += 1
-    return {
-        "scanned_count": scanned,
-        "new_blobs": new_blobs,
-        "reused_blobs": scanned - new_blobs,
-    }
+def delete_file_record(db: Session, project_id: int, file_id: int) -> str:
+    """Deletes a file record from the project, decrements blob ref_count, and removes orphan physical/blob files."""
+    rec = (
+        db.query(FileRecord)
+        .filter(FileRecord.id == file_id, FileRecord.project_id == project_id)
+        .first()
+    )
+    if not rec:
+        raise ValueError("Файл не найден в выбранном проекте")
+
+    deleted_filename = rec.filename
+    blob = rec.blob
+    phys_path = Path(rec.physical_path) if rec.physical_path else None
+
+    if phys_path and phys_path.exists():
+        try:
+            phys_path.unlink()
+        except OSError:
+            pass
+
+    db.delete(rec)
+    db.flush()
+
+    if blob:
+        remaining_refs = db.query(FileRecord).filter(FileRecord.blob_id == blob.id).count()
+        if remaining_refs <= 0:
+            b_path = Path(blob.blob_path) if blob.blob_path else None
+            if b_path and b_path.exists():
+                try:
+                    b_path.unlink()
+                except OSError:
+                    pass
+            db.delete(blob)
+        else:
+            blob.ref_count = remaining_refs
+            db.add(blob)
+
+    db.commit()
+    return deleted_filename

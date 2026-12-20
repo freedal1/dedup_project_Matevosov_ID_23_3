@@ -1,31 +1,34 @@
 {% extends "base.html" %}
-{% block title %}Загрузка и скан — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Загрузка файлов и сканирование</h1>
-<p class="desc">Потоковый расчёт SHA-256, учёт метаданных, версий и сохранение блоков в CAS-хранилище.</p>
 <div class="card">
-  <h2>Загрузка файлов через веб-форму</h2>
-  <form action="/upload/files" method="post" enctype="multipart/form-data" class="row">
-    <select name="project_id" required>
-      {% for p in projects %}
-        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
-      {% endfor %}
-    </select>
-    <input type="text" name="section_name" value="Раздел_АР" placeholder="Раздел проекта" />
-    <input type="file" name="files" multiple required />
-    <button type="submit">Загрузить</button>
+  <div class="card-header">
+    <h2 class="card-title">Загрузка файлов в проект «{{ selected_project.name }}»</h2>
+  </div>
+  <p style="font-size: 13.5px; color: var(--ink-secondary); margin-top: 0;">
+    Выберите раздел проекта и один или несколько документов (пояснительные записки, спецификации, сметы, чертежи).
+    Система автоматически рассчитает контрольную сумму SHA-256 и свяжет файл с хранилищем.
+  </p>
+
+  <form method="post" action="/upload" enctype="multipart/form-data" class="toolbar">
+    <input type="hidden" name="project_id" value="{{ selected_project.id }}" />
+    <input type="text" name="subfolder" value="Раздел_АР" placeholder="Папка/раздел (например, Раздел_КР)" />
+    <input type="file" name="uploaded_files" multiple required />
+    <button type="submit" class="btn btn-primary">Загрузить файлы</button>
   </form>
 </div>
+
 <div class="card">
-  <h2>Сканирование каталога проекта</h2>
-  <form action="/upload/scan" method="post" class="row">
-    <select name="project_id" required>
-      {% for p in projects %}
-        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
-      {% endfor %}
-    </select>
-    <input type="text" name="folder_path" placeholder="demo_files" style="min-width:260px;" />
-    <button type="submit" class="secondary">Сканировать каталог</button>
+  <div class="card-header">
+    <h2 class="card-title">Сканирование каталога проекта «{{ selected_project.name }}»</h2>
+  </div>
+  <p style="font-size: 13.5px; color: var(--ink-secondary); margin-top: 0;">
+    Просканировать каталог выбранного проекта (оставьте поле пустым или укажите <code>demo_files</code> для всего проекта, либо конкретный раздел — например, <code>Раздел_АР</code>, <code>Раздел_КР</code>, <code>Сметы</code>).
+  </p>
+
+  <form method="post" action="/scan-demo" class="toolbar">
+    <input type="hidden" name="project_id" value="{{ selected_project.id }}" />
+    <input type="text" name="folder_path" value="" placeholder="Весь каталог проекта или раздел (например, Раздел_АР)" style="min-width: 340px;" />
+    <button type="submit" class="btn btn-secondary">Сканировать каталог</button>
   </form>
 </div>
 {% endblock %}

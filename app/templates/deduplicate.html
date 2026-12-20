@@ -1,42 +1,81 @@
 {% extends "base.html" %}
-{% block title %}Правила дедупликации — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Правила и выполнение дедупликации</h1>
-<p class="desc">Режимы <code>report_only</code> (только отчёт) и <code>link_replace</code> (замена дубликатов ссылками с возможностью отката).</p>
+{% if user.role == 'employee' %}
 <div class="card">
-  <form action="/deduplicate/execute" method="post" class="row">
-    <select name="project_id" required>
-      {% for p in projects %}
-        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
-      {% endfor %}
-    </select>
-    <select name="mode">
-      <option value="report_only">report_only (без изменений)</option>
-      <option value="link_replace">link_replace (заменить ссылками)</option>
-    </select>
-    <label>Порог: <input type="number" name="similarity_threshold" step="0.05" min="0.5" max="1.0" value="0.75" style="width:76px;" /></label>
-    <label><input type="checkbox" name="include_similar" value="1" checked /> Похожие версии</label>
-    <button type="submit">Выполнить</button>
+  <h2 class="card-title" style="margin-bottom: 8px;">Отчёт по правилам дедупликации</h2>
+  <p style="margin: 0; color: var(--ink-secondary);">Для роли «Сотрудник отдела» доступен только просмотр отчётов и метрик. Запуск замены дубликатов и откат операций доступны руководителю проекта и администратору.</p>
+  <div style="margin-top: 12px;"><a href="/reports?project_id={{ selected_project.id }}" class="btn btn-primary">Открыть отчёт экономии</a></div>
+</div>
+{% else %}
+<div class="card">
+  <h2 class="card-title" style="margin-bottom: 8px;">Правила и запуск дедупликации по проекту «{{ selected_project.name if selected_project else '—' }}»</h2>
+  <p style="font-size:13px; color:var(--ink-secondary); margin-bottom:14px;">
+    Потенциально освобождаемый объём по проекту: <strong>{{ "%.2f"|format((total_reclaimable or 0)/1024) }} КБ</strong>.
+    При замене дубликатов ссылками сохраняется актуальная версия документа, а операция записывается в журнал с возможностью отката.
+  </p>
+  <form method="post" action="/deduplicate/execute" class="toolbar">
+    <input type="hidden" name="project_id" value="{{ selected_project.id if selected_project else 1 }}">
+    <label style="font-size:13px; font-weight:600;">
+      Режим:
+      <select name="mode">
+        <option value="report_only">Только расчёт отчёта (без изменения файлов)</option>
+        <option value="link_replace">Заменить дубликаты ссылками на эталон</option>
+      </select>
+    </label>
+    <label style="font-size:13px; font-weight:600;">
+      Порог сходства:
+      <input type="number" step="0.05" min="0.3" max="1.0" name="similarity_threshold" value="0.75" style="width:84px;">
+    </label>
+    <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+      <input type="checkbox" name="include_similar" value="1" checked>
+      Учитывать похожие версии
+    </label>
+    <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px;">
+      <input type="checkbox" name="confirm_execution" value="1">
+      Подтверждаю выполнение операции
+    </label>
+    <button type="submit" class="btn btn-primary">Выполнить</button>
   </form>
 </div>
+
 <div class="card">
-  <h2>Сформированные группы (потенциал экономии: {{ reclaimable_kb }} КБ)</h2>
-  <table>
-    <thead><tr><th>ID</th><th>Тип</th><th>Файлов</th><th>Сходство</th><th>Экономия</th><th>Статус</th></tr></thead>
-    <tbody>
-      {% for item in groups %}
+  <h2 class="card-title" style="margin-bottom: 12px;">Группы дубликатов в проекте</h2>
+  {% if groups %}
+  <div class="table-wrap">
+    <table>
+      <thead>
         <tr>
-          <td>#{{ item.group.id }}</td>
-          <td><span class="badge {{ item.group.group_type }}">{{ item.group.group_type }}</span></td>
-          <td>{{ item.files|length }}</td>
-          <td>{{ (item.group.similarity_score * 100)|round(0)|int }}%</td>
-          <td>{{ (item.group.reclaimable_bytes / 1024)|round(2) }} КБ</td>
-          <td>{{ item.group.status }}</td>
+          <th>ID группы</th>
+          <th>Тип</th>
+          <th>Файлов</th>
+          <th>Сходство</th>
+          <th>Потенциал экономии</th>
+          <th>Статус</th>
         </tr>
-      {% else %}
-        <tr><td colspan="6">Группы ещё не сформированы.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+      </thead>
+      <tbody>
+        {% for g in groups %}
+        <tr>
+          <td>#{{ g.id }}</td>
+          <td>
+            {% if g.group_type == 'exact' %}
+            <span class="badge badge-exact">Точный дубликат</span>
+            {% else %}
+            <span class="badge badge-similar">Похожие версии</span>
+            {% endif %}
+          </td>
+          <td>{{ g.file_count }}</td>
+          <td>{{ "%.0f"|format((g.similarity_score or 1.0) * 100) }}%</td>
+          <td>{{ "%.2f"|format((g.reclaimable_bytes or 0)/1024) }} КБ</td>
+          <td><span class="badge badge-muted">{{ g.status }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p style="font-size:13px; color:var(--ink-muted); margin:0;">Группы дубликатов ещё не сформированы. Запустите анализ на вкладке «Поиск дубликатов».</p>
+  {% endif %}
 </div>
+{% endif %}
 {% endblock %}

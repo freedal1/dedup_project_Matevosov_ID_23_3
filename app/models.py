@@ -1,130 +1,117 @@
-from __future__ import annotations
-
-from datetime import datetime
-from enum import Enum
-from typing import List, Optional
-
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from datetime import datetime, timezone
+from sqlalchemy import (
+    Column, Integer, String, BigInteger, Float, Boolean, DateTime, ForeignKey, Text, JSON
+)
+from sqlalchemy.orm import relationship
+from app.core.database import Base
 
 
-class Base(DeclarativeBase):
-    pass
-
-
-class UserRole(str, Enum):
-    ADMIN = "admin"
-    ANALYST = "analyst"
-    EMPLOYEE = "employee"
-
-
-class GroupType(str, Enum):
-    EXACT = "exact"
-    SIMILAR = "similar"
-
-
-class OperationMode(str, Enum):
-    REPORT_ONLY = "report_only"
-    DRY_RUN = "dry_run"
-    LINK_REPLACE = "link_replace"
-    ROLLBACK = "rollback"
+def utcnow():
+    return datetime.now(timezone.utc)
 
 
 class User(Base):
     __tablename__ = "users"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
-    full_name: Mapped[str] = mapped_column(String(128), nullable=False)
-    password_hash: Mapped[str] = mapped_column(String(256), nullable=False)
-    role: Mapped[str] = mapped_column(String(32), default=UserRole.EMPLOYEE.value, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True, index=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    full_name = Column(String(128), nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    role = Column(String(32), nullable=False, default="employee")  # admin | employee | analyst
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    projects: Mapped[List["Project"]] = relationship(back_populates="owner")
-    operations: Mapped[List["DedupOperation"]] = relationship(back_populates="executor")
+    projects = relationship("Project", back_populates="owner")
+    operations = relationship("DedupOperation", back_populates="executor")
 
 
 class Project(Base):
     __tablename__ = "projects"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
-    name: Mapped[str] = mapped_column(String(160), nullable=False)
-    storage_dir: Mapped[str] = mapped_column(String(256), nullable=False)
-    owner_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True, index=True)
+    code = Column(String(32), unique=True, nullable=False, index=True)
+    name = Column(String(200), nullable=False)
+    storage_dir = Column(String(512), nullable=False)
+    description = Column(Text, nullable=True)
+    owner_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    owner: Mapped[Optional["User"]] = relationship(back_populates="projects")
-    files: Mapped[List["FileRecord"]] = relationship(back_populates="project", cascade="all, delete-orphan")
-    groups: Mapped[List["DuplicateGroup"]] = relationship(back_populates="project", cascade="all, delete-orphan")
-    operations: Mapped[List["DedupOperation"]] = relationship(back_populates="project", cascade="all, delete-orphan")
+    owner = relationship("User", back_populates="projects")
+    files = relationship("FileRecord", back_populates="project", cascade="all, delete-orphan")
+    groups = relationship("DuplicateGroup", back_populates="project", cascade="all, delete-orphan")
+    operations = relationship("DedupOperation", back_populates="project", cascade="all, delete-orphan")
 
 
 class FileBlob(Base):
     __tablename__ = "file_blobs"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    sha256_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
-    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
-    storage_path: Mapped[str] = mapped_column(String(512), nullable=False)
-    ref_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True, index=True)
+    sha256_hash = Column(String(64), unique=True, nullable=False, index=True)
+    size_bytes = Column(BigInteger, nullable=False)
+    blob_path = Column(String(512), nullable=False)
+    ref_count = Column(Integer, nullable=False, default=1)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
-    files: Mapped[List["FileRecord"]] = relationship(back_populates="blob")
-
-
-class DuplicateGroup(Base):
-    __tablename__ = "duplicate_groups"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
-    group_type: Mapped[str] = mapped_column(String(16), nullable=False)
-    similarity_score: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
-    reclaimable_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="detected", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-
-    project: Mapped["Project"] = relationship(back_populates="groups")
-    files: Mapped[List["FileRecord"]] = relationship(back_populates="duplicate_group")
+    files = relationship("FileRecord", back_populates="blob")
 
 
 class FileRecord(Base):
     __tablename__ = "files"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
-    blob_id: Mapped[Optional[int]] = mapped_column(ForeignKey("file_blobs.id"), nullable=True, index=True)
-    duplicate_group_id: Mapped[Optional[int]] = mapped_column(
-        ForeignKey("duplicate_groups.id"), nullable=True, index=True
-    )
-    filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    logical_path: Mapped[str] = mapped_column(String(512), nullable=False)
-    extension: Mapped[str] = mapped_column(String(32), default="", nullable=False)
-    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
-    version_tag: Mapped[str] = mapped_column(String(32), default="v1.0", nullable=False)
-    is_latest_version: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    is_deduplicated: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    blob_id = Column(Integer, ForeignKey("file_blobs.id"), nullable=True, index=True)
+    duplicate_group_id = Column(Integer, ForeignKey("duplicate_groups.id"), nullable=True)
 
-    project: Mapped["Project"] = relationship(back_populates="files")
-    blob: Mapped[Optional["FileBlob"]] = relationship(back_populates="files")
-    duplicate_group: Mapped[Optional["DuplicateGroup"]] = relationship(back_populates="files")
+    filename = Column(String(255), nullable=False)
+    logical_path = Column(String(512), nullable=False)
+    physical_path = Column(String(512), nullable=False)
+    extension = Column(String(32), nullable=False, default="")
+    size_bytes = Column(BigInteger, nullable=False)
+    sha256_hash = Column(String(64), nullable=False, index=True)
+    version_tag = Column(String(32), nullable=False, default="v1.0")
+    is_latest_version = Column(Boolean, nullable=False, default=True)
+    is_deduplicated = Column(Boolean, nullable=False, default=False)
+    uploaded_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    project = relationship("Project", back_populates="files")
+    blob = relationship("FileBlob", back_populates="files")
+    duplicate_group = relationship("DuplicateGroup", back_populates="files")
+
+
+class DuplicateGroup(Base):
+    __tablename__ = "duplicate_groups"
+
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    group_type = Column(String(16), nullable=False)  # exact | similar
+    group_signature = Column(String(128), nullable=False, index=True)
+    similarity_score = Column(Float, nullable=False, default=1.0)
+    file_count = Column(Integer, nullable=False, default=0)
+    reclaimable_bytes = Column(BigInteger, nullable=False, default=0)
+    status = Column(String(24), nullable=False, default="detected")  # detected | deduplicated | ignored
+    latest_file_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+    project = relationship("Project", back_populates="groups")
+    files = relationship("FileRecord", back_populates="duplicate_group")
 
 
 class DedupOperation(Base):
     __tablename__ = "dedup_operations"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
-    executed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
-    mode: Mapped[str] = mapped_column(String(24), nullable=False)
-    processed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    duplicates_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    saved_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    status: Mapped[str] = mapped_column(String(24), default="completed", nullable=False)
-    snapshot_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    id = Column(Integer, primary_key=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    executed_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    mode = Column(String(24), nullable=False)  # report_only | link_replace
+    similarity_threshold = Column(Float, nullable=False, default=0.75)
+    processed_files = Column(Integer, nullable=False, default=0)
+    duplicate_files_found = Column(Integer, nullable=False, default=0)
+    saved_bytes = Column(BigInteger, nullable=False, default=0)
+    status = Column(String(24), nullable=False, default="completed")  # completed | rolled_back
+    rollback_snapshot = Column(JSON, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    rolled_back_at = Column(DateTime(timezone=True), nullable=True)
 
-    project: Mapped["Project"] = relationship(back_populates="operations")
-    executor: Mapped[Optional["User"]] = relationship(back_populates="operations")
+    project = relationship("Project", back_populates="operations")
+    executor = relationship("User", back_populates="operations")

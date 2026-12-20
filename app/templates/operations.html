@@ -1,35 +1,32 @@
 {% extends "base.html" %}
-{% block title %}Журнал операций — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Журнал операций и откат</h1>
-<div class="metrics">
-  <div class="metric"><div class="label">Всего операций</div><div class="val">{{ operations|length }}</div></div>
-  <div class="metric"><div class="label">Сэкономлено (активно)</div><div class="val">{{ total_saved_kb }} КБ</div></div>
-  <div class="metric"><div class="label">Дубликатов обработано</div><div class="val">{{ total_duplicates }}</div></div>
-</div>
 <div class="card">
+  <h2>Журнал операций дедупликации</h2>
   <table>
-    <thead><tr><th>ID</th><th>Режим</th><th>Файлов</th><th>Дубликатов</th><th>Сэкономлено</th><th>Статус</th><th>Дата</th><th>Откат</th></tr></thead>
+    <thead>
+      <tr><th>ID</th><th>Дата</th><th>Режим</th><th>Обработано</th><th>Дубликатов</th><th>Сэкономлено</th><th>Статус</th><th>Действие</th></tr>
+    </thead>
     <tbody>
       {% for op in operations %}
-        <tr>
-          <td>#{{ op.id }}</td>
-          <td><code>{{ op.mode }}</code></td>
-          <td>{{ op.processed_files }}</td>
-          <td>{{ op.duplicates_found }}</td>
-          <td>{{ op.saved_bytes }} Б</td>
-          <td><span class="badge {{ op.status }}">{{ op.status }}</span></td>
-          <td>{{ op.created_at.strftime("%Y-%m-%d %H:%M") if op.created_at else "—" }}</td>
-          <td>
-            {% if op.mode == 'link_replace' and op.status == 'completed' and op.snapshot_json %}
-              <form action="/operations/{{ op.id }}/rollback" method="post" style="margin:0;">
-                <button class="danger" type="submit">Откатить</button>
-              </form>
-            {% else %}—{% endif %}
-          </td>
-        </tr>
-      {% else %}
-        <tr><td colspan="8">Операций пока нет.</td></tr>
+      <tr>
+        <td>#{{ op.id }}</td>
+        <td>{{ op.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+        <td>{{ op.mode }}</td>
+        <td>{{ op.processed_files }}</td>
+        <td>{{ op.duplicate_files_found }}</td>
+        <td>{{ "%.2f"|format(op.saved_bytes/1024) }} КБ</td>
+        <td>
+          {% if op.status == 'completed' %}<span class="badge badge-ok">Выполнена</span>
+          {% else %}<span class="badge badge-similar">Откачена</span>{% endif %}
+        </td>
+        <td>
+          {% if op.status == 'completed' and op.mode == 'link_replace' and user.role in ['admin', 'analyst'] %}
+          <form method="post" action="/operations/{{ op.id }}/rollback">
+            <button type="submit" class="btn btn-danger">Откатить</button>
+          </form>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
       {% endfor %}
     </tbody>
   </table>

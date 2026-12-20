@@ -1,101 +1,123 @@
-from __future__ import annotations
-
-import os
 import re
-from difflib import SequenceMatcher
+import hashlib
+import difflib
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import Tuple
 
-VERSION_PATTERNS = [
-    r"[\s._-]*v\d+(?:\.\d+)?",
-    r"[\s._-]*rev\d+",
-    r"[\s._-]*ред\d+",
-    r"[\s._-]*(?:копия|copy|draft|черновик|правки|финал|final|итог|архив|согласование)",
-]
-
-_VERSION_RE = re.compile("|".join(VERSION_PATTERNS), re.IGNORECASE)
-_TAG_EXTRACT_RE = re.compile(r"(?:v\d+(?:\.\d+)?|rev\d+|ред\d+)", re.IGNORECASE)
-TEXT_EXTENSIONS = {".txt", ".csv", ".md", ".json", ".xml", ".yaml", ".yml", ".log"}
+try:
+    from datasketch import MinHash as _ExternalMinHash
+    _HAS_DATASKETCH = True
+except ImportError:
+    _HAS_DATASKETCH = False
 
 
-def extract_version_tag(filename: str) -> str:
-    stem, _ = os.path.splitext(filename)
-    match = _TAG_EXTRACT_RE.search(stem)
-    return match.group(0).lower() if match else "v1.0"
+class _FallbackMinHash:
+    """Lightweight MinHash fallback using SHA-256 permutations when datasketch is not installed."""
+
+    def __init__(self, num_perm: int = 128):
+        self.num_perm = num_perm
+        self.minhashes = [(1 << 64) - 1] * num_perm
+
+    def update(self, data: bytes) -> None:
+        digest = hashlib.sha256(data).digest()
+        base_val = int.from_bytes(digest[:8], "big")
+        for i in range(self.num_perm):
+            h = (base_val ^ (i * 0x9E3779B97F4A7C15)) & ((1 << 64) - 1)
+            if h < self.minhashes[i]:
+                self.minhashes[i] = h
+
+    def jaccard(self, other: "_FallbackMinHash") -> float:
+        matches = sum(1 for a, b in zip(self.minhashes, other.minhashes) if a == b)
+        return matches / float(self.num_perm)
 
 
-def version_rank(version_tag: str) -> Tuple[int, int]:
-    cleaned = version_tag.lower().lstrip("vrevред")
-    parts = cleaned.split(".")
-    try:
-        major = int(parts[0]) if parts and parts[0].isdigit() else 0
-        minor = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
-        return (major, minor)
-    except ValueError:
-        return (0, 0)
+def _create_minhash(num_perm: int = 128):
+    if _HAS_DATASKETCH:
+        return _ExternalMinHash(num_perm=num_perm)
+    return _FallbackMinHash(num_perm=num_perm)
 
 
-def normalize_filename(filename: str) -> str:
-    stem, _ = os.path.splitext(filename)
-    lowered = stem.lower().replace("ё", "е")
-    stripped = _VERSION_RE.sub(" ", lowered)
-    compact = re.sub(r"[\s._-]+", " ", stripped).strip()
-    return compact or lowered.strip()
+VERSION_PATTERN = re.compile(
+    r"(?:[ _.-](?:v|ver|rev|версия|ред|изм)?[ _.-]?(\d+(?:\.\d+)*)|\((\d+)\))$",
+    re.IGNORECASE,
+)
+
+
+def extract_base_name_and_version(filename: str) -> Tuple[str, str, int]:
+    """Extracts normalized document stem, version tag, and numeric rank."""
+    p = Path(filename)
+    stem = p.stem
+    ext = p.suffix.lower()
+    m = VERSION_PATTERN.search(stem)
+    if m:
+        ver_str = m.group(1) or m.group(2) or "1"
+        base = VERSION_PATTERN.sub("", stem).strip(" _-.")
+        parts = [int(x) for x in ver_str.split(".") if x.isdigit()]
+        rank = sum(val * (100 ** (len(parts) - i - 1)) for i, val in enumerate(parts))
+        return f"{base}{ext}".lower(), f"v{ver_str}", rank
+    return filename.lower(), "v1.0", 1
 
 
 def compute_name_similarity(name_a: str, name_b: str) -> float:
-    norm_a = normalize_filename(name_a)
-    norm_b = normalize_filename(name_b)
-    if not norm_a or not norm_b:
+    base_a, _, _ = extract_base_name_and_version(name_a)
+    base_b, _, _ = extract_base_name_and_version(name_b)
+    return difflib.SequenceMatcher(None, base_a, base_b).ratio()
+
+
+def _tokenize_text(text: str) -> list[str]:
+    tokens = re.findall(r"[\wа-яА-ЯёЁ]{2,}", text.lower())
+    if len(tokens) < 3:
+        return [text[i:i + 3] for i in range(max(1, len(text) - 2))]
+    return [" ".join(tokens[i:i + 2]) for i in range(len(tokens) - 1)]
+
+
+def compute_minhash_jaccard(text_a: str, text_b: str, num_perm: int = 128) -> float:
+    shingles_a = _tokenize_text(text_a)
+    shingles_b = _tokenize_text(text_b)
+    if not shingles_a or not shingles_b:
         return 0.0
-    return round(SequenceMatcher(None, norm_a, norm_b).ratio(), 4)
+    m1 = _create_minhash(num_perm=num_perm)
+    m2 = _create_minhash(num_perm=num_perm)
+    for s in shingles_a:
+        m1.update(s.encode("utf-8"))
+    for s in shingles_b:
+        m2.update(s.encode("utf-8"))
+    return float(m1.jaccard(m2))
 
 
-def compute_size_similarity(size_a: int, size_b: int) -> float:
-    if size_a <= 0 and size_b <= 0:
+def compute_content_similarity(bytes_a: bytes, bytes_b: bytes, ext_a: str, ext_b: str) -> float:
+    if bytes_a == bytes_b:
         return 1.0
-    max_size = max(size_a, size_b)
-    return round(1.0 - abs(size_a - size_b) / max_size, 4) if max_size else 0.0
+    text_exts = {".txt", ".md", ".csv", ".json", ".xml", ".dxf", ".svg", ".py", ".sql", ".html", ".log", ".ini"}
+    if ext_a.lower() in text_exts and ext_b.lower() in text_exts:
+        try:
+            str_a = bytes_a.decode("utf-8", errors="ignore")
+            str_b = bytes_b.decode("utf-8", errors="ignore")
+            seq_ratio = difflib.SequenceMatcher(None, str_a[:12000], str_b[:12000]).ratio()
+            mh_ratio = compute_minhash_jaccard(str_a, str_b)
+            return round(0.6 * seq_ratio + 0.4 * mh_ratio, 4)
+        except Exception:
+            pass
+    sample_a = bytes_a[:8192]
+    sample_b = bytes_b[:8192]
+    return round(difflib.SequenceMatcher(None, sample_a, sample_b).ratio(), 4)
 
 
-def compute_content_similarity(
-    path_a: Optional[Path],
-    path_b: Optional[Path],
-    extension: str = "",
-    max_bytes: int = 128_000,
-) -> Optional[float]:
-    if not path_a or not path_b:
-        return None
-    if extension and extension.lower() not in TEXT_EXTENSIONS:
-        return None
-    if not path_a.exists() or not path_b.exists():
-        return None
-    try:
-        text_a = path_a.read_bytes()[:max_bytes].decode("utf-8", errors="ignore")
-        text_b = path_b.read_bytes()[:max_bytes].decode("utf-8", errors="ignore")
-    except OSError:
-        return None
-    if not text_a and not text_b:
-        return 1.0
-    if not text_a or not text_b:
-        return 0.0
-    return round(SequenceMatcher(None, text_a, text_b).ratio(), 4)
-
-
-def compute_similarity(
-    name_a: str,
-    name_b: str,
-    size_a: Optional[int] = None,
-    size_b: Optional[int] = None,
-    path_a: Optional[Path] = None,
-    path_b: Optional[Path] = None,
-    extension: str = "",
+def compute_combined_similarity(
+    name_a: str, bytes_a: bytes,
+    name_b: str, bytes_b: bytes,
 ) -> float:
-    name_score = compute_name_similarity(name_a, name_b)
-    if size_a is None or size_b is None:
-        return name_score
-    size_score = compute_size_similarity(size_a, size_b)
-    content_score = compute_content_similarity(path_a, path_b, extension=extension)
-    if content_score is not None:
-        return round(0.50 * content_score + 0.35 * name_score + 0.15 * size_score, 4)
-    return round(0.75 * name_score + 0.25 * size_score, 4)
+    ext_a = Path(name_a).suffix
+    ext_b = Path(name_b).suffix
+    if ext_a.lower() != ext_b.lower():
+        return 0.0
+    size_a, size_b = len(bytes_a), len(bytes_b)
+    if max(size_a, size_b) == 0:
+        return 1.0
+    size_ratio = min(size_a, size_b) / max(size_a, size_b)
+    if size_ratio < 0.25:
+        return 0.0
+    name_sim = compute_name_similarity(name_a, name_b)
+    content_sim = compute_content_similarity(bytes_a, bytes_b, ext_a, ext_b)
+    score = 0.25 * name_sim + 0.15 * size_ratio + 0.60 * content_sim
+    return round(score, 4)

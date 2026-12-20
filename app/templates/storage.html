@@ -1,37 +1,100 @@
 {% extends "base.html" %}
-{% block title %}Хранилище — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Хранилище проектной организации</h1>
-<p class="desc">Индексированные файлы, контрольные суммы SHA-256 и ссылки на физические блоки <code>file_blobs</code>.</p>
-<div class="card">
-  <form method="get" action="/storage" class="row">
-    <select name="project_id">
-      {% for p in projects %}
-        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
-      {% endfor %}
-    </select>
-    <input type="text" name="q" value="{{ q }}" placeholder="Поиск по имени файла..." />
-    <button type="submit">Показать</button>
-  </form>
+<div class="kpi-grid">
+  <div class="kpi-card">
+    <div class="kpi-label">Всего логических файлов</div>
+    <div class="kpi-value">{{ metrics.total_files or 0 }}</div>
+    <div class="kpi-hint">В выбранном проекте</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Уникальных блобов (SHA-256)</div>
+    <div class="kpi-value">{{ metrics.unique_blobs or 0 }}</div>
+    <div class="kpi-hint">Физических объектов в CAS</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Логический объём</div>
+    <div class="kpi-value">{{ metrics.logical_kb or 0 }} КБ</div>
+    <div class="kpi-hint">Суммарный размер записей</div>
+  </div>
+  <div class="kpi-card">
+    <div class="kpi-label">Фактическая экономия</div>
+    <div class="kpi-value">{{ metrics.savings_pct or 0 }}%</div>
+    <div class="kpi-hint">Освобождено: {{ metrics.saved_kb or 0 }} КБ</div>
+  </div>
 </div>
+
 <div class="card">
-  <table>
-    <thead><tr><th>Файл</th><th>Путь</th><th>Размер</th><th>Версия</th><th>SHA-256</th><th>blob_id</th><th>ref_count</th></tr></thead>
-    <tbody>
-      {% for f in files %}
+  <div class="card-header">
+    <h2 class="card-title">Файлы проектного хранилища</h2>
+    <div style="display: flex; gap: 8px;">
+      <a href="/upload?project_id={{ selected_project.id }}" class="btn btn-primary btn-sm">+ Загрузить файлы</a>
+      <a href="/duplicates?project_id={{ selected_project.id }}" class="btn btn-secondary btn-sm">Найти дубликаты</a>
+    </div>
+  </div>
+
+  <form method="get" action="/" class="toolbar">
+    <input type="hidden" name="project_id" value="{{ selected_project.id }}" />
+    <input type="text" name="q" value="{{ q }}" placeholder="Поиск по имени или пути..." style="min-width: 240px;" />
+    <select name="ext_filter">
+      <option value="all" {% if ext_filter == 'all' %}selected{% endif %}>Все форматы</option>
+      <option value=".txt" {% if ext_filter == '.txt' %}selected{% endif %}>Документы (.txt)</option>
+      <option value=".csv" {% if ext_filter == '.csv' %}selected{% endif %}>Сметы и таблицы (.csv)</option>
+      <option value=".dxf" {% if ext_filter == '.dxf' %}selected{% endif %}>Чертежи CAD (.dxf)</option>
+    </select>
+    <button type="submit" class="btn btn-secondary btn-sm">Применить фильтр</button>
+    {% if q or ext_filter != 'all' %}
+    <a href="/?project_id={{ selected_project.id }}" class="btn btn-sm" style="color: var(--ink-secondary);">Сбросить</a>
+    {% endif %}
+  </form>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
         <tr>
-          <td>{{ f.filename }}</td>
-          <td><code>{{ f.logical_path }}</code></td>
-          <td>{{ f.size_bytes }} Б</td>
-          <td>{{ f.version_tag }} {% if f.is_latest_version %}<span class="badge latest">Актуальная</span>{% endif %}</td>
-          <td><code>{{ f.sha256_hash[:12] }}...</code></td>
-          <td>{{ f.blob_id or "—" }}</td>
-          <td>{{ blob_refs.get(f.blob_id, "—") }}</td>
+          <th>Имя файла</th>
+          <th>Путь в проекте</th>
+          <th>Размер</th>
+          <th>Версия</th>
+          <th>SHA-256 (кратко)</th>
+          <th>Статус</th>
+          <th style="text-align: right;">Действия</th>
         </tr>
-      {% else %}
-        <tr><td colspan="7">Файлы не найдены.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
+      </thead>
+      <tbody>
+        {% for f in files %}
+        <tr>
+          <td><strong>{{ f.filename }}</strong></td>
+          <td><span class="code-mono">{{ f.logical_path }}</span></td>
+          <td>{{ f.size_bytes }} Б</td>
+          <td>
+            <span class="badge {% if f.is_latest_version %}badge-ok{% else %}badge-muted{% endif %}">
+              {{ f.version_tag }}{% if f.is_latest_version %} · актуал.{% endif %}
+            </span>
+          </td>
+          <td><span class="code-mono">{{ f.sha256_hash[:12] }}...</span></td>
+          <td>
+            {% if f.is_deduplicated %}
+            <span class="badge badge-exact">Ссылка (дедуплицирован)</span>
+            {% else %}
+            <span class="badge badge-muted">Оригинал / активен</span>
+            {% endif %}
+          </td>
+          <td style="text-align: right;">
+            <form method="post" action="/files/{{ f.id }}/delete" style="display: inline;" onsubmit="return confirm('Удалить файл «{{ f.filename }}» из хранилища проекта?');">
+              <input type="hidden" name="project_id" value="{{ selected_project.id }}" />
+              <button type="submit" class="btn btn-sm" style="background: var(--danger-bg); color: var(--danger-ink); border: 1px solid #f5c2c7;">Удалить</button>
+            </form>
+          </td>
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="7" style="text-align: center; color: var(--ink-muted); padding: 24px;">
+            Файлы не найдены. Загрузите файлы или нажмите «Сканировать demo_files» на странице загрузки.
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

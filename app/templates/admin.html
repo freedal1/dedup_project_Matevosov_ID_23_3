@@ -1,47 +1,94 @@
 {% extends "base.html" %}
-{% block title %}Администрирование — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Администрирование</h1>
-<p class="desc">Управление пользователями, ролями RBAC и проектами хранилища.</p>
-<div class="card">
-  <h2>Добавить проект</h2>
-  <form action="/admin/projects" method="post" class="row">
-    <input type="text" name="code" placeholder="Код (PRJ-NEW-02)" required />
-    <input type="text" name="name" placeholder="Название проекта" required style="min-width:260px;" />
-    <button type="submit">Создать проект</button>
-  </form>
+<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px;">
+  <div class="card">
+    <h2 class="card-title" style="margin-bottom: 12px;">Добавить пользователя</h2>
+    <form method="post" action="/admin/users" style="display: flex; flex-direction: column; gap: 10px;">
+      <input type="text" name="username" placeholder="Логин (например, specialist_ar)" required />
+      <input type="text" name="full_name" placeholder="Фамилия И.О. и должность" required />
+      <input type="password" name="password" placeholder="Пароль" required />
+      <select name="role">
+        <option value="employee">Сотрудник проектного отдела</option>
+        <option value="analyst">Руководитель проекта</option>
+        <option value="admin">Администратор</option>
+      </select>
+      <button type="submit" class="btn btn-primary">Создать учётную запись</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <h2 class="card-title" style="margin-bottom: 12px;">Создать новый проект</h2>
+    <form method="post" action="/admin/projects" style="display: flex; flex-direction: column; gap: 10px;">
+      <input type="text" name="code" placeholder="Шифр проекта (например, PRJ-VER-04)" required />
+      <input type="text" name="name" placeholder="Наименование жилого или коммерческого объекта" required />
+      <button type="submit" class="btn btn-primary">Добавить проект</button>
+    </form>
+  </div>
 </div>
+
 <div class="card">
-  <h2>Пользователи и роли</h2>
-  <table>
-    <thead><tr><th>ID</th><th>Логин</th><th>ФИО</th><th>Роль</th><th>Создан</th></tr></thead>
-    <tbody>
-      {% for u in users %}
+  <h2 class="card-title" style="margin-bottom: 12px;">Пользователи системы</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Логин</th>
+          <th>ФИО</th>
+          <th>Роль</th>
+          <th>Действие</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in users %}
         <tr>
           <td>{{ u.id }}</td>
-          <td><code>{{ u.username }}</code></td>
+          <td><span class="code-mono">{{ u.username }}</span></td>
           <td>{{ u.full_name }}</td>
-          <td><span class="badge exact">{{ u.role }}</span></td>
-          <td>{{ u.created_at.strftime("%Y-%m-%d") if u.created_at else "—" }}</td>
+          <td>
+            {% if u.role == 'admin' %}<span class="badge badge-exact">Администратор</span>
+            {% elif u.role == 'analyst' %}<span class="badge badge-similar">Руководитель проекта</span>
+            {% else %}<span class="badge badge-muted">Сотрудник</span>{% endif %}
+          </td>
+          <td>
+            {% if u.id != user.id %}
+            <form method="post" action="/admin/users/{{ u.id }}/delete" style="display:inline;">
+              <button type="submit" class="btn btn-danger btn-sm">Удалить</button>
+            </form>
+            {% else %}
+            <span style="font-size:12px; color:var(--ink-muted);">Текущий сеанс</span>
+            {% endif %}
+          </td>
         </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
+
 <div class="card">
-  <h2>Проекты в системе</h2>
-  <table>
-    <thead><tr><th>ID</th><th>Код</th><th>Название</th><th>Каталог</th></tr></thead>
-    <tbody>
-      {% for p in projects %}
+  <h2 class="card-title" style="margin-bottom: 12px;">Проекты в хранилище</h2>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>Шифр</th>
+          <th>Наименование объекта</th>
+          <th>Каталог</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in projects %}
         <tr>
           <td>{{ p.id }}</td>
-          <td><code>{{ p.code }}</code></td>
-          <td>{{ p.name }}</td>
-          <td><code>{{ p.storage_dir }}</code></td>
+          <td><span class="code-mono">{{ p.code }}</span></td>
+          <td><strong>{{ p.name }}</strong></td>
+          <td><span class="code-mono">{{ p.storage_dir }}</span></td>
         </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
 </div>
 {% endblock %}

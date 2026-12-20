@@ -1,52 +1,94 @@
 {% extends "base.html" %}
-{% block title %}Группы дубликатов — ПроектныйАрхив{% endblock %}
 {% block content %}
-<h1>Поиск и группы дубликатов</h1>
 <div class="card">
-  <form action="/duplicates/analyze" method="post" class="row">
-    <select name="project_id" required>
-      {% for p in projects %}
-        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
-      {% endfor %}
-    </select>
-    <select name="similarity_threshold">
-      <option value="0.65" {% if similarity_threshold == 0.65 %}selected{% endif %}>Порог 0.65</option>
-      <option value="0.75" {% if similarity_threshold == 0.75 %}selected{% endif %}>Порог 0.75</option>
-      <option value="0.85" {% if similarity_threshold == 0.85 %}selected{% endif %}>Порог 0.85</option>
-    </select>
-    <label><input type="checkbox" name="include_similar" value="1" checked /> Похожие версии</label>
-    <button type="submit">Запустить анализ</button>
+  <h2 class="card-title" style="margin-bottom: 12px;">Параметры анализа дубликатов и версий</h2>
+  <form method="post" action="/duplicates/analyze" class="toolbar">
+    <input type="hidden" name="project_id" value="{{ selected_project.id }}" />
+    <label style="font-size: 13px; font-weight: 600;">
+      Порог сходства:
+      <select name="threshold">
+        <option value="0.60" {% if threshold == 0.60 %}selected{% endif %}>0.60 (расширенный)</option>
+        <option value="0.75" {% if threshold == 0.75 %}selected{% endif %}>0.75 (рекомендуемый)</option>
+        <option value="0.85" {% if threshold == 0.85 %}selected{% endif %}>0.85 (строгий)</option>
+        <option value="0.95" {% if threshold == 0.95 %}selected{% endif %}>0.95 (почти идентичные)</option>
+      </select>
+    </label>
+    <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px;">
+      <input type="checkbox" name="include_similar" value="1" {% if include_similar %}checked{% endif %} />
+      Искать похожие версии документов
+    </label>
+    <button type="submit" class="btn btn-primary">Запустить анализ</button>
   </form>
+
+  <div class="toolbar" style="margin-bottom: 0;">
+    <span style="font-size: 12.5px; color: var(--ink-secondary);">Фильтр групп:</span>
+    <a href="/duplicates?project_id={{ selected_project.id }}&group_filter=all" class="btn btn-sm {% if group_filter == 'all' %}btn-primary{% else %}btn-secondary{% endif %}">Все ({{ group_items|length }})</a>
+    <a href="/duplicates?project_id={{ selected_project.id }}&group_filter=exact" class="btn btn-sm {% if group_filter == 'exact' %}btn-primary{% else %}btn-secondary{% endif %}">Точные (SHA-256)</a>
+    <a href="/duplicates?project_id={{ selected_project.id }}&group_filter=similar" class="btn btn-sm {% if group_filter == 'similar' %}btn-primary{% else %}btn-secondary{% endif %}">Похожие версии</a>
+  </div>
 </div>
-{% for item in groups %}
-  <div class="card">
-    <div class="row" style="justify-content:space-between; margin-bottom:10px;">
-      <div>
-        <strong>Группа #{{ item.group.id }}</strong>
-        {% if item.group.group_type == 'exact' %}
-          <span class="badge exact">Точный дубликат (100%)</span>
-        {% else %}
-          <span class="badge similar">Похожие версии ({{ (item.group.similarity_score * 100)|round(0)|int }}%)</span>
-        {% endif %}
-      </div>
-      <div>Потенциал экономии: <strong>{{ item.group.reclaimable_bytes }} Б</strong></div>
+
+{% for item in group_items %}
+{% set g = item.group %}
+<div class="group-box">
+  <div class="group-head">
+    <div>
+      <strong>Группа #{{ g.id }}</strong>
+      {% if g.group_type == 'exact' %}
+      <span class="badge badge-exact">Точный дубликат (100%)</span>
+      {% else %}
+      <span class="badge badge-similar">Похожие версии · сходство {{ (g.similarity_score * 100)|round(1) }}%</span>
+      {% endif %}
+      <span class="badge badge-muted">Файлов: {{ g.file_count }}</span>
     </div>
+    <div>
+      <span style="font-size: 13px; font-weight: 700; color: var(--brand-primary);">
+        Потенциальная экономия: {{ g.reclaimable_bytes }} Б
+      </span>
+    </div>
+  </div>
+
+  <div class="table-wrap">
     <table>
-      <thead><tr><th>Файл</th><th>Путь</th><th>Размер</th><th>Версия</th><th>ref_count</th></tr></thead>
+      <thead>
+        <tr>
+          <th>Файл</th>
+          <th>Путь</th>
+          <th>Размер</th>
+          <th>Версия / Эталон</th>
+          <th>Состояние</th>
+        </tr>
+      </thead>
       <tbody>
         {% for f in item.files %}
-          <tr>
-            <td>{{ f.filename }}</td>
-            <td><code>{{ f.logical_path }}</code></td>
-            <td>{{ f.size_bytes }} Б</td>
-            <td>{{ f.version_tag }} {% if f.is_latest_version %}<span class="badge latest">Актуальная</span>{% endif %}</td>
-            <td>{{ item.blob_refs.get(f.blob_id, "—") }}</td>
-          </tr>
+        <tr>
+          <td><strong>{{ f.filename }}</strong></td>
+          <td><span class="code-mono">{{ f.logical_path }}</span></td>
+          <td>{{ f.size_bytes }} Б</td>
+          <td>
+            {{ f.version_tag }}
+            {% if g.latest_file_id == f.id %}
+            <span class="badge badge-ok">Эталон (актуальный)</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if f.is_deduplicated %}
+            <span class="badge badge-exact">Заменён ссылкой</span>
+            {% else %}
+            <span class="badge badge-muted">Кандидат / оригинал</span>
+            {% endif %}
+          </td>
+        </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
+</div>
 {% else %}
-  <div class="card">Группы пока не найдены. Загрузите файлы и запустите анализ.</div>
+<div class="card">
+  <p style="margin: 0; color: var(--ink-secondary);">
+    Группы дубликатов пока не сформированы. Нажмите «Запустить анализ», чтобы просканировать файлы проекта {{ selected_project.code }}.
+  </p>
+</div>
 {% endfor %}
 {% endblock %}

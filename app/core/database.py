@@ -1,42 +1,16 @@
-from __future__ import annotations
-
-from typing import Generator
-
-from sqlalchemy import create_engine, event
-from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, sessionmaker
-
+from sqlalchemy import create_engine
+from sqlalchemy.orm import declarative_base, sessionmaker
 from app.core.config import settings
-from app.models import Base
 
-connect_args = {"check_same_thread": False} if settings.sqlalchemy_database_url.startswith("sqlite") else {}
+db_url = getattr(settings, "database_url", None) or getattr(settings, "DATABASE_URL", "sqlite:///./dedup_local.db")
+connect_args = {"check_same_thread": False} if str(db_url).startswith("sqlite") else {}
 
-engine = create_engine(
-    settings.sqlalchemy_database_url,
-    connect_args=connect_args,
-    future=True,
-)
+engine = create_engine(db_url, connect_args=connect_args, future=True)
+SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, future=True)
+Base = declarative_base()
 
 
-@event.listens_for(Engine, "connect")
-def _set_sqlite_pragma(dbapi_connection, _connection_record) -> None:
-    if settings.sqlalchemy_database_url.startswith("sqlite"):
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON;")
-        cursor.close()
-
-
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False, future=True)
-
-
-def init_db() -> None:
-    settings.storage_dir.mkdir(parents=True, exist_ok=True)
-    settings.blobs_dir.mkdir(parents=True, exist_ok=True)
-    settings.projects_dir.mkdir(parents=True, exist_ok=True)
-    Base.metadata.create_all(bind=engine)
-
-
-def get_db() -> Generator[Session, None, None]:
+def get_db():
     db = SessionLocal()
     try:
         yield db

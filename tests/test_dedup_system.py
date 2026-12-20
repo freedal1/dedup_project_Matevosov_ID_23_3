@@ -1,101 +1,74 @@
-from __future__ import annotations
-
-import tempfile
-from pathlib import Path
-
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-from app.core.security import hash_password, verify_password
-from app.models import Base, FileBlob, FileRecord, Project, User, UserRole
-from app.services.dedup_engine import (
-    analyze_project_duplicates,
-    execute_deduplication,
-    rollback_operation,
-)
+from app.models import Project, FileBlob, FileRecord, User
 from app.services.hashing import compute_sha256_bytes
-from app.services.similarity import compute_similarity, extract_version_tag
-from app.services.storage_service import scan_directory_into_project, store_file_bytes
+from app.services.similarity import extract_base_name_and_version, compute_combined_similarity
+from app.services.storage_service import ingest_file_bytes
+from app.services.dedup_engine import analyze_project_duplicates, execute_deduplication, rollback_operation
+from app.services.reports import build_project_metrics
+from app.core.security import create_session_token, hash_password
 
 
-def _make_session():
-    engine = create_engine("sqlite:///:memory:", future=True)
-    Base.metadata.create_all(bind=engine)
-    SessionLocal = sessionmaker(bind=engine, future=True)
-    return SessionLocal()
+def test_sha256_and_blob_ref_counting(db_session):
+    proj = db_session.query(Project).first()
+    data = b"Identical CAD blueprint content block 2026"
+    f1 = ingest_file_bytes(db_session, proj, "drawing_a.dxf", data, "dir1/drawing_a.dxf")
+    f2 = ingest_file_bytes(db_session, proj, "drawing_b.dxf", data, "dir2/drawing_b.dxf")
+    assert f1.sha256_hash == compute_sha256_bytes(data)
+    assert f1.blob_id == f2.blob_id
+    blob = db_session.query(FileBlob).filter(FileBlob.id == f1.blob_id).first()
+    assert blob.ref_count == 2
 
 
-def test_password_hashing():
-    hashed = hash_password("secret123")
-    assert verify_password("secret123", hashed)
-    assert not verify_password("wrong", hashed)
+def test_version_extraction_and_similarity():
+    base1, tag1, rank1 = extract_base_name_and_version("Смета_объекта_v1.csv")
+    base2, tag2, rank2 = extract_base_name_and_version("Смета_объекта_v2.csv")
+    assert base1 == base2
+    assert rank2 > rank1
+    t1 = "Раздел АР пояснительная записка версия 1.0 объект жилой дом".encode("utf-8")
+    t2 = "Раздел АР пояснительная записка версия 2.0 объект жилой дом корпус 1".encode("utf-8")
+    sim = compute_combined_similarity("doc_v1.txt", t1, "doc_v2.txt", t2)
+    assert 0.65 <= sim < 1.0
 
 
-def test_version_and_similarity():
-    assert extract_version_tag("План_этажа_v2.txt") == "v2"
-    score = compute_similarity("План_этажа_v1.txt", "План_этажа_v2.txt", size_a=100, size_b=105, extension=".txt")
-    assert score >= 0.75
+def test_exact_and_similar_grouping_and_rollback(db_session):
+    proj = db_session.query(Project).filter(Project.code == "PRJ-ROD-01").first()
+    content_exact = b"Exact file payload " * 50
+    ingest_file_bytes(db_session, proj, "spec_v1.txt", content_exact, "a/spec_v1.txt")
+    ingest_file_bytes(db_session, proj, "spec_v2.txt", content_exact, "b/spec_v2.txt")
+
+    res = analyze_project_duplicates(db_session, proj.id, similarity_threshold=0.75, include_similar=True)
+    assert res["exact_groups"] >= 1
+    assert res["reclaimable_bytes"] >= len(content_exact)
+
+    op = execute_deduplication(db_session, proj.id, user_id=1, mode="link_replace")
+    assert op.saved_bytes >= len(content_exact)
+    assert op.status == "completed"
+
+    rb = rollback_operation(db_session, op.id)
+    assert rb.status == "rolled_back"
+    dedup_count = db_session.query(FileRecord).filter(
+        FileRecord.project_id == proj.id, FileRecord.is_deduplicated.is_(True)
+    ).count()
+    assert dedup_count == 0
 
 
-def test_exact_dedup_link_replace_and_rollback():
-    db = _make_session()
-    try:
-        user = User(username="admin", full_name="Admin", password_hash=hash_password("admin123"), role=UserRole.ADMIN.value)
-        db.add(user)
-        db.flush()
-        proj = Project(code="PRJ-TEST", name="Test Project", storage_dir="storage/projects/PRJ-TEST", owner_id=user.id)
-        db.add(proj)
-        db.commit()
+def test_admin_can_delete_user_and_metrics_work(client, db_session):
+    admin = db_session.query(User).filter(User.username == "admin").first()
+    temp_u = User(
+        username="temp_user",
+        full_name="Временный сотрудник",
+        password_hash=hash_password("temp123"),
+        role="employee",
+    )
+    db_session.add(temp_u)
+    db_session.commit()
+    target_id = temp_u.id
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            blobs_dir = Path(tmpdir) / "blobs"
-            payload = b"CAD blueprint content v1" * 20
-            r1, new1 = store_file_bytes(db, proj, "blueprint_v1.txt", "АР/blueprint_v1.txt", payload, blobs_dir=blobs_dir)
-            r2, new2 = store_file_bytes(db, proj, "blueprint_v1_copy.txt", "АР/copy/blueprint_v1_copy.txt", payload, blobs_dir=blobs_dir)
-            assert new1 is True
-            assert new2 is False
-            assert r1.sha256_hash == compute_sha256_bytes(payload)
+    token = create_session_token(admin.id)
+    client.cookies.set("session_token", token)
+    resp = client.post(f"/admin/users/{target_id}/delete", follow_redirects=False)
+    assert resp.status_code == 302
+    assert db_session.query(User).filter(User.id == target_id).first() is None
 
-            blob = db.query(FileBlob).filter(FileBlob.sha256_hash == r1.sha256_hash).first()
-            assert blob is not None
-            assert blob.ref_count == 2
-
-            groups = analyze_project_duplicates(db, proj.id, include_similar=False)
-            assert len(groups) == 1
-            assert groups[0].reclaimable_bytes == len(payload)
-
-            report_op = execute_deduplication(db, proj.id, user.id, mode="report_only")
-            assert report_op.saved_bytes == 0
-
-            replace_op = execute_deduplication(db, proj.id, user.id, mode="link_replace")
-            assert replace_op.saved_bytes == len(payload)
-            db.refresh(r2)
-            assert r2.is_deduplicated is True
-
-            assert rollback_operation(db, replace_op.id) is True
-            db.refresh(r2)
-            assert r2.is_deduplicated is False
-    finally:
-        db.close()
-
-
-def test_directory_scan():
-    db = _make_session()
-    try:
-        proj = Project(code="PRJ-SCAN", name="Scan Project", storage_dir="storage/projects/PRJ-SCAN")
-        db.add(proj)
-        db.commit()
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            base = Path(tmpdir)
-            demo = base / "demo"
-            blobs = base / "blobs"
-            demo.mkdir()
-            (demo / "spec_v1.txt").write_text("Specification v1", encoding="utf-8")
-            (demo / "spec_v2.txt").write_text("Specification v2", encoding="utf-8")
-
-            stats = scan_directory_into_project(db, proj, demo, blobs_dir=blobs)
-            assert stats["scanned_count"] == 2
-            assert db.query(FileRecord).filter(FileRecord.project_id == proj.id).count() == 2
-    finally:
-        db.close()
+    proj = db_session.query(Project).first()
+    metrics = build_project_metrics(db_session, proj.id)
+    assert metrics["total_files"] >= 8

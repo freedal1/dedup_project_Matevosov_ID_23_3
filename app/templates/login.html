@@ -1,39 +1,31 @@
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Вход — ПроектныйАрхив</title>
-  <style>
-    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #0d2b22; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #162420; }
-    .box { width: 100%; max-width: 400px; background: #fff; border-radius: 14px; padding: 32px; box-shadow: 0 20px 50px rgba(0,0,0,0.28); }
-    h1 { margin: 0 0 6px; font-size: 22px; }
-    p { margin: 0 0 20px; color: #5b6d66; font-size: 14px; }
-    label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
-    input { width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #c5d0ca; border-radius: 8px; margin-bottom: 14px; font-size: 14px; }
-    button { width: 100%; padding: 11px; border: none; border-radius: 8px; background: #104535; color: #fff; font-weight: 600; font-size: 15px; cursor: pointer; }
-    .err { background: #fdecec; color: #8c2323; padding: 10px 12px; border-radius: 8px; margin-bottom: 14px; font-size: 13px; }
-    .hint { margin-top: 18px; padding-top: 14px; border-top: 1px solid #e7ece9; font-size: 12px; color: #5b6d66; }
-  </style>
-</head>
-<body>
-  <div class="box">
-    <h1>ПроектныйАрхив</h1>
-    <p>Авторизация в системе дедупликации данных</p>
-    {% if error %}<div class="err">{{ error }}</div>{% endif %}
-    <form action="/login" method="post">
-      <label for="username">Логин</label>
-      <input id="username" name="username" type="text" required placeholder="admin" />
-      <label for="password">Пароль</label>
-      <input id="password" name="password" type="password" required placeholder="••••••" />
-      <button type="submit">Войти</button>
-    </form>
-    <div class="hint">
-      Тестовые аккаунты:<br/>
-      • <code>admin</code> / <code>admin123</code><br/>
-      • <code>analyst</code> / <code>analyst123</code><br/>
-      • <code>employee</code> / <code>employee123</code>
-    </div>
+{% extends "base.html" %}
+{% block auth_content %}
+<div class="login-card" style="max-width: 460px; width: 100%; background: #ffffff; padding: 28px 30px; border-radius: 16px; box-shadow: 0 12px 32px rgba(20,34,31,0.12); border: 1px solid #dce5e2;">
+  <div style="margin-bottom: 18px;">
+    <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: #2d7a6e;">ПроектныйАрхив</div>
+    <h2 style="margin: 4px 0 6px; color: #14221f; font-size: 22px;">Вход в систему</h2>
+    <p style="font-size: 13.5px; color: #4d625d; margin: 0;">Введите логин и пароль для выбора роли и работы с хранилищем проектной организации</p>
   </div>
-</body>
-</html>
+
+  <form method="post" action="/login" autocomplete="off">
+    <div style="margin-bottom: 14px;">
+      <label for="login-username" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #14221f;">Логин</label>
+      <input id="login-username" type="text" name="username" value="" placeholder="Введите логин (например, admin или engineer)" style="width: 100%; padding: 10px 12px; border: 1px solid #cdd9d5; border-radius: 8px; font-size: 14px;" required autofocus autocomplete="off" />
+    </div>
+    <div style="margin-bottom: 18px;">
+      <label for="login-password" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 5px; color: #14221f;">Пароль</label>
+      <input id="login-password" type="password" name="password" value="" placeholder="Введите пароль" style="width: 100%; padding: 10px 12px; border: 1px solid #cdd9d5; border-radius: 8px; font-size: 14px;" required autocomplete="new-password" />
+    </div>
+    <button type="submit" class="btn btn-primary" style="width: 100%; padding: 11px; font-size: 14.5px; font-weight: 600;">Войти в систему</button>
+  </form>
+
+  <div style="margin-top: 20px; font-size: 12.5px; color: #374151; background: #f4f8f7; padding: 12px 14px; border-radius: 10px; border: 1px solid #dce5e2;">
+    <div style="font-weight: 700; color: #16423c; margin-bottom: 6px;">Доступные учётные записи по ролям:</div>
+    <ul style="margin: 0; padding-left: 18px; line-height: 1.65;">
+      <li><strong>Администратор</strong> (Матевосов И.С.): <code>admin</code> / <code>admin123</code></li>
+      <li><strong>Сотрудник отдела</strong> (Волков Д.И.): <code>engineer</code> / <code>eng123</code></li>
+      <li><strong>Руководитель проекта</strong> (Морозова Н.К.): <code>analyst</code> / <code>analyst123</code></li>
+    </ul>
+  </div>
+</div>
+{% endblock %}

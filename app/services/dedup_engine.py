@@ -1,60 +1,30 @@
-from __future__ import annotations
-
-import json
-from collections import defaultdict
+import os
+import shutil
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-
+from typing import Dict, List, Optional
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
-from app.models import (
-    DedupOperation,
-    DuplicateGroup,
-    FileBlob,
-    FileRecord,
-    GroupType,
-    OperationMode,
+from app.models import Project, FileRecord, FileBlob, DuplicateGroup, DedupOperation
+from app.services.similarity import (
+    compute_combined_similarity,
+    extract_base_name_and_version,
 )
-from app.services.similarity import compute_similarity, version_rank
 
 
-def _normalize_mode(mode: str) -> str:
-    cleaned = (mode or "").strip().lower()
-    if cleaned in {OperationMode.DRY_RUN.value, OperationMode.REPORT_ONLY.value}:
-        return OperationMode.REPORT_ONLY.value
-    if cleaned == OperationMode.LINK_REPLACE.value:
-        return OperationMode.LINK_REPLACE.value
-    return OperationMode.REPORT_ONLY.value
-
-
-def _select_canonical_file(files: List[FileRecord]) -> FileRecord:
-    return sorted(
-        files,
-        key=lambda f: (
-            -version_rank(f.version_tag)[0],
-            -version_rank(f.version_tag)[1],
-            -(f.updated_at.timestamp() if f.updated_at else 0.0),
-            f.id,
-        ),
-    )[0]
-
-
-def _sync_blob_ref_counts(db: Session) -> None:
-    blobs = db.query(FileBlob).all()
-    if not blobs:
-        return
-    counts: Dict[int, int] = defaultdict(int)
-    for rec in db.query(FileRecord).filter(FileRecord.blob_id.isnot(None)).all():
-        counts[rec.blob_id] += 1
-    for blob in blobs:
-        blob.ref_count = counts.get(blob.id, 0)
-
-
-def _blob_path_for(rec: FileRecord, blobs_map: Dict[int, FileBlob]) -> Optional[Path]:
-    if not rec.blob_id or rec.blob_id not in blobs_map:
+def _refresh_latest_flags(db: Session, files: List[FileRecord]) -> Optional[int]:
+    if not files:
         return None
-    return settings.storage_dir / blobs_map[rec.blob_id].storage_path
+    ranked = sorted(
+        files,
+        key=lambda f: (extract_base_name_and_version(f.filename)[2], f.id),
+        reverse=True,
+    )
+    latest_id = ranked[0].id
+    for f in files:
+        f.is_latest_version = (f.id == latest_id)
+        db.add(f)
+    return latest_id
 
 
 def analyze_project_duplicates(
@@ -62,163 +32,226 @@ def analyze_project_duplicates(
     project_id: int,
     similarity_threshold: float = 0.75,
     include_similar: bool = True,
-) -> List[DuplicateGroup]:
-    files = (
+) -> Dict:
+    """Finds exact duplicates (by size + SHA-256) and similar versions (difflib + MinHash)."""
+    files: List[FileRecord] = (
         db.query(FileRecord)
         .filter(FileRecord.project_id == project_id)
         .order_by(FileRecord.id.asc())
         .all()
     )
-    if not files:
-        return []
+
+    # Reset previous un-applied detected groups
+    old_groups = (
+        db.query(DuplicateGroup)
+        .filter(DuplicateGroup.project_id == project_id, DuplicateGroup.status == "detected")
+        .all()
+    )
+    old_ids = {g.id for g in old_groups}
     for f in files:
-        f.duplicate_group_id = None
-    db.query(DuplicateGroup).filter(DuplicateGroup.project_id == project_id).delete()
+        if f.duplicate_group_id in old_ids:
+            f.duplicate_group_id = None
+            db.add(f)
+    for g in old_groups:
+        db.delete(g)
     db.flush()
 
-    created_groups: List[DuplicateGroup] = []
-    grouped_file_ids = set()
-
-    by_size_and_hash: Dict[Tuple[int, str], List[FileRecord]] = defaultdict(list)
+    # Step 1: Exact duplicates grouped by (size_bytes, sha256_hash)
+    by_exact: Dict[tuple, List[FileRecord]] = {}
     for f in files:
-        by_size_and_hash[(f.size_bytes, f.sha256_hash)].append(f)
-
-    for _, group_files in by_size_and_hash.items():
-        if len(group_files) < 2:
+        if f.is_deduplicated:
             continue
-        canonical = _select_canonical_file(group_files)
-        for f in group_files:
-            f.is_latest_version = f.id == canonical.id
-        reclaimable = sum(f.size_bytes for f in group_files if f.id != canonical.id)
-        grp = DuplicateGroup(
-            project_id=project_id,
-            group_type=GroupType.EXACT.value,
-            similarity_score=1.0,
-            reclaimable_bytes=reclaimable,
-            status="detected",
-        )
-        db.add(grp)
-        db.flush()
-        for f in group_files:
-            f.duplicate_group_id = grp.id
-            grouped_file_ids.add(f.id)
-        created_groups.append(grp)
+        key = (f.size_bytes, f.sha256_hash)
+        by_exact.setdefault(key, []).append(f)
 
-    if include_similar:
-        blobs_map = {b.id: b for b in db.query(FileBlob).all()}
-        remaining = [f for f in files if f.id not in grouped_file_ids]
-        visited = set()
-        for i, base in enumerate(remaining):
-            if base.id in visited:
-                continue
-            cluster = [base]
-            scores = []
-            base_path = _blob_path_for(base, blobs_map)
-            for other in remaining[i + 1 :]:
-                if other.id in visited or other.extension != base.extension:
-                    continue
-                other_path = _blob_path_for(other, blobs_map)
-                score = compute_similarity(
-                    base.filename,
-                    other.filename,
-                    size_a=base.size_bytes,
-                    size_b=other.size_bytes,
-                    path_a=base_path,
-                    path_b=other_path,
-                    extension=base.extension,
-                )
-                if score >= similarity_threshold:
-                    cluster.append(other)
-                    scores.append(score)
-            if len(cluster) < 2:
-                continue
-            for f in cluster:
-                visited.add(f.id)
-            canonical = _select_canonical_file(cluster)
-            for f in cluster:
-                f.is_latest_version = f.id == canonical.id
-            reclaimable_preview = sum(f.size_bytes for f in cluster if f.id != canonical.id)
-            grp = DuplicateGroup(
+    exact_groups: List[DuplicateGroup] = []
+    assigned_file_ids = set()
+
+    for (size_bytes, sha_hash), grp_files in by_exact.items():
+        if len(grp_files) > 1:
+            latest_id = _refresh_latest_flags(db, grp_files)
+            reclaimable = size_bytes * (len(grp_files) - 1)
+            dg = DuplicateGroup(
                 project_id=project_id,
-                group_type=GroupType.SIMILAR.value,
-                similarity_score=round(min(scores), 4) if scores else similarity_threshold,
-                reclaimable_bytes=reclaimable_preview,
+                group_type="exact",
+                group_signature=f"sha256:{sha_hash[:16]}",
+                similarity_score=1.0,
+                file_count=len(grp_files),
+                reclaimable_bytes=reclaimable,
                 status="detected",
+                latest_file_id=latest_id,
             )
-            db.add(grp)
+            db.add(dg)
             db.flush()
-            for f in cluster:
-                f.duplicate_group_id = grp.id
-            created_groups.append(grp)
+            for f in grp_files:
+                f.duplicate_group_id = dg.id
+                assigned_file_ids.add(f.id)
+                db.add(f)
+            exact_groups.append(dg)
+
+    # Step 2: Similar files / versions among remaining files
+    similar_groups: List[DuplicateGroup] = []
+    if include_similar:
+        candidates = [f for f in files if f.id not in assigned_file_ids and not f.is_deduplicated]
+        file_bytes_cache: Dict[int, bytes] = {}
+        for f in candidates:
+            p = Path(f.physical_path)
+            if not p.exists() and f.blob:
+                p = Path(f.blob.blob_path)
+            file_bytes_cache[f.id] = p.read_bytes() if p.exists() else b""
+
+        visited = set()
+        for i, f_a in enumerate(candidates):
+            if f_a.id in visited:
+                continue
+            cluster = [f_a]
+            scores = []
+            for j in range(i + 1, len(candidates)):
+                f_b = candidates[j]
+                if f_b.id in visited:
+                    continue
+                if f_a.sha256_hash == f_b.sha256_hash:
+                    continue
+                sim = compute_combined_similarity(
+                    f_a.filename, file_bytes_cache[f_a.id],
+                    f_b.filename, file_bytes_cache[f_b.id],
+                )
+                if sim >= similarity_threshold:
+                    cluster.append(f_b)
+                    scores.append(sim)
+                    visited.add(f_b.id)
+            if len(cluster) > 1:
+                visited.add(f_a.id)
+                latest_id = _refresh_latest_flags(db, cluster)
+                avg_score = round(sum(scores) / len(scores), 4)
+                sorted_sizes = sorted([x.size_bytes for x in cluster])
+                reclaimable = sum(sorted_sizes[:-1])
+                base_name, _, _ = extract_base_name_and_version(f_a.filename)
+                dg = DuplicateGroup(
+                    project_id=project_id,
+                    group_type="similar",
+                    group_signature=f"sim:{base_name[:40]}",
+                    similarity_score=avg_score,
+                    file_count=len(cluster),
+                    reclaimable_bytes=reclaimable,
+                    status="detected",
+                    latest_file_id=latest_id,
+                )
+                db.add(dg)
+                db.flush()
+                for f in cluster:
+                    f.duplicate_group_id = dg.id
+                    db.add(f)
+                similar_groups.append(dg)
 
     db.commit()
-    return created_groups
+    return {
+        "project_id": project_id,
+        "total_files": len(files),
+        "exact_groups": len(exact_groups),
+        "similar_groups": len(similar_groups),
+        "reclaimable_bytes": sum(g.reclaimable_bytes for g in exact_groups + similar_groups),
+    }
 
 
 def execute_deduplication(
     db: Session,
     project_id: int,
     user_id: Optional[int],
-    mode: str = OperationMode.REPORT_ONLY.value,
-    include_similar: bool = False,
+    mode: str = "report_only",
+    similarity_threshold: float = 0.75,
+    include_similar: bool = True,
 ) -> DedupOperation:
-    normalized_mode = _normalize_mode(mode)
+    """Runs deduplication in report_only or link_replace mode with rollback snapshot."""
+    analyze_project_duplicates(
+        db,
+        project_id=project_id,
+        similarity_threshold=similarity_threshold,
+        include_similar=include_similar,
+    )
+
     groups = (
         db.query(DuplicateGroup)
-        .filter(DuplicateGroup.project_id == project_id, DuplicateGroup.group_type == GroupType.EXACT.value)
-        .order_by(DuplicateGroup.id.asc())
+        .filter(DuplicateGroup.project_id == project_id, DuplicateGroup.status == "detected")
         .all()
     )
-    snapshot: List[Dict[str, Any]] = []
-    saved_bytes = 0
-    duplicates_count = 0
-    processed_count = 0
+    total_files = db.query(FileRecord).filter(FileRecord.project_id == project_id).count()
 
-    for grp in groups:
+    if mode == "report_only":
+        reclaimable = sum(g.reclaimable_bytes for g in groups if g.group_type == "exact")
+        dup_count = sum(max(0, g.file_count - 1) for g in groups)
+        op = DedupOperation(
+            project_id=project_id,
+            executed_by=user_id,
+            mode="report_only",
+            similarity_threshold=similarity_threshold,
+            processed_files=total_files,
+            duplicate_files_found=dup_count,
+            saved_bytes=reclaimable,
+            status="completed",
+            rollback_snapshot=None,
+        )
+        db.add(op)
+        db.commit()
+        db.refresh(op)
+        return op
+
+    # link_replace mode: replace exact duplicate files with links/references to canonical blob
+    snapshot_items = []
+    saved_bytes = 0
+    dedup_files_count = 0
+
+    for g in groups:
+        if g.group_type != "exact":
+            continue
         grp_files = (
             db.query(FileRecord)
-            .filter(FileRecord.duplicate_group_id == grp.id)
+            .filter(FileRecord.duplicate_group_id == g.id)
             .order_by(FileRecord.id.asc())
             .all()
         )
-        if len(grp_files) < 2:
+        if len(grp_files) <= 1:
             continue
-        canonical = _select_canonical_file(grp_files)
-        canonical_blob = db.query(FileBlob).filter(FileBlob.sha256_hash == canonical.sha256_hash).first()
-        target_blob_id = canonical_blob.id if canonical_blob else canonical.blob_id
 
+        canonical = next((f for f in grp_files if f.id == g.latest_file_id), grp_files[0])
         for f in grp_files:
-            processed_count += 1
-            if f.id == canonical.id:
+            if f.id == canonical.id or f.is_deduplicated:
                 continue
-            duplicates_count += 1
-            saved_bytes += f.size_bytes
-            if normalized_mode == OperationMode.LINK_REPLACE.value:
-                snapshot.append(
-                    {
-                        "file_id": f.id,
-                        "blob_id": f.blob_id,
-                        "is_deduplicated": f.is_deduplicated,
-                        "group_id": grp.id,
-                        "group_status": grp.status,
-                    }
-                )
-                f.blob_id = target_blob_id
-                f.is_deduplicated = True
-                grp.status = "deduplicated"
+            phys = Path(f.physical_path)
+            blob_path = Path(f.blob.blob_path) if f.blob else None
+            snapshot_items.append({
+                "file_id": f.id,
+                "physical_path": f.physical_path,
+                "blob_path": str(blob_path) if blob_path else "",
+                "size_bytes": f.size_bytes,
+                "group_id": g.id,
+            })
+            if phys.exists() and blob_path and blob_path.exists():
+                phys.unlink()
+                try:
+                    os.link(blob_path, phys)
+                except OSError:
+                    # Fallback pointer stub if hardlink crosses filesystems
+                    phys.write_text(f"DEDUP_LINK->{blob_path}", encoding="utf-8")
 
-    if normalized_mode == OperationMode.LINK_REPLACE.value:
-        _sync_blob_ref_counts(db)
+            f.is_deduplicated = True
+            saved_bytes += f.size_bytes
+            dedup_files_count += 1
+            db.add(f)
+
+        g.status = "deduplicated"
+        db.add(g)
 
     op = DedupOperation(
         project_id=project_id,
         executed_by=user_id,
-        mode=normalized_mode,
-        processed_files=processed_count,
-        duplicates_found=duplicates_count,
-        saved_bytes=saved_bytes if normalized_mode == OperationMode.LINK_REPLACE.value else 0,
+        mode="link_replace",
+        similarity_threshold=similarity_threshold,
+        processed_files=total_files,
+        duplicate_files_found=dedup_files_count,
+        saved_bytes=saved_bytes,
         status="completed",
-        snapshot_json=json.dumps(snapshot, ensure_ascii=False) if snapshot else None,
+        rollback_snapshot={"items": snapshot_items},
     )
     db.add(op)
     db.commit()
@@ -226,20 +259,44 @@ def execute_deduplication(
     return op
 
 
-def rollback_operation(db: Session, operation_id: int) -> bool:
+def rollback_operation(db: Session, operation_id: int) -> DedupOperation:
     op = db.query(DedupOperation).filter(DedupOperation.id == operation_id).first()
-    if not op or not op.snapshot_json or op.status == "rolled_back":
-        return False
-    items: List[Dict[str, Any]] = json.loads(op.snapshot_json)
-    for item in items:
+    if not op:
+        raise ValueError("Операция не найдена")
+    if op.status == "rolled_back":
+        return op
+    if op.mode != "link_replace" or not op.rollback_snapshot:
+        op.status = "rolled_back"
+        op.rolled_back_at = datetime.now(timezone.utc)
+        db.add(op)
+        db.commit()
+        db.refresh(op)
+        return op
+
+    restored_groups = set()
+    for item in op.rollback_snapshot.get("items", []):
         f = db.query(FileRecord).filter(FileRecord.id == item["file_id"]).first()
+        phys = Path(item["physical_path"])
+        blob_p = Path(item["blob_path"])
+        if blob_p.exists():
+            if phys.exists():
+                phys.unlink()
+            phys.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(blob_p, phys)
         if f:
-            f.blob_id = item.get("blob_id")
-            f.is_deduplicated = bool(item.get("is_deduplicated", False))
-        grp = db.query(DuplicateGroup).filter(DuplicateGroup.id == item["group_id"]).first()
-        if grp:
-            grp.status = item.get("group_status", "detected")
-    _sync_blob_ref_counts(db)
+            f.is_deduplicated = False
+            db.add(f)
+        restored_groups.add(item["group_id"])
+
+    for gid in restored_groups:
+        g = db.query(DuplicateGroup).filter(DuplicateGroup.id == gid).first()
+        if g:
+            g.status = "detected"
+            db.add(g)
+
     op.status = "rolled_back"
+    op.rolled_back_at = datetime.now(timezone.utc)
+    db.add(op)
     db.commit()
-    return True
+    db.refresh(op)
+    return op
