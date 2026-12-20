@@ -15,6 +15,7 @@ class Settings:
     blobs_dir: Path = BASE_DIR / "storage" / "blobs"
     projects_dir: Path = BASE_DIR / "storage" / "projects"
     demo_files_dir: Path = BASE_DIR / "demo_files"
+    templates_dir: Path = BASE_DIR / "app" / "templates"
     session_cookie_name: str = "dedup_session"
     session_secret: str = "dev-secret-change-in-production"
     default_similarity_threshold: float = 0.75

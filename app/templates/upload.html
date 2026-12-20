@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Загрузка файлов и сканирование — ПроектныйАрхив</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f4f6f5;
+      color: #162420;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 240px 1fr;
+      min-height: 100vh;
+    }
+    .sidebar {
+      background: #0d2b22;
+      color: #e9f2ee;
+      padding: 24px 18px;
+    }
+    .brand { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .subtitle { font-size: 12px; color: #9ab3aa; margin-bottom: 28px; }
+    .nav-item {
+      display: block;
+      padding: 10px 12px;
+      border-radius: 8px;
+      color: #dbe7e2;
+      text-decoration: none;
+      margin-bottom: 6px;
+      background: rgba(255,255,255,0.08);
+      font-weight: 600;
+    }
+    .main { padding: 28px 36px; max-width: 960px; }
+    .card {
+      background: #ffffff;
+      border: 1px solid #dce3df;
+      border-radius: 12px;
+      padding: 22px 24px;
+      margin-bottom: 20px;
+    }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    p.desc { margin: 0 0 16px; color: #54665f; font-size: 14px; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    input[type="text"], input[type="file"], select {
+      padding: 9px 12px;
+      border: 1px solid #c5d0ca;
+      border-radius: 8px;
+      font-size: 14px;
+      background: #fff;
+    }
+    button {
+      padding: 10px 18px;
+      border: none;
+      border-radius: 8px;
+      background: #104535;
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary { background: #e3ece7; color: #104535; }
+    .alert {
+      padding: 12px 16px;
+      border-radius: 8px;
+      background: #e6f4ee;
+      color: #0e4a35;
+      margin-bottom: 18px;
+      font-size: 14px;
+    }
+    .alert.error { background: #fdecec; color: #8c2323; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">ПроектныйАрхив</div>
+      <div class="subtitle">Хранилище проектной организации</div>
+      <a class="nav-item" href="/upload">Загрузка и скан</a>
+    </aside>
+    <main class="main">
+      <h1>Загрузка файлов и сканирование</h1>
+      <p class="desc">Расчёт контрольной суммы SHA-256, учёт метаданных, версий и сохранение блоков в CAS-хранилище.</p>
+
+      {% if message %}
+        <div class="alert">{{ message }}</div>
+      {% endif %}
+      {% if error %}
+        <div class="alert error">{{ error }}</div>
+      {% endif %}
+
+      <div class="card">
+        <h2>Загрузка файлов в проект</h2>
+        <form action="/upload/files" method="post" enctype="multipart/form-data">
+          <div class="row">
+            <select name="project_id" required>
+              {% for p in projects %}
+                <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>
+                  {{ p.name }} ({{ p.code }})
+                </option>
+              {% endfor %}
+            </select>
+            <input type="text" name="section_name" placeholder="Раздел (например, Раздел_АР)" value="Раздел_АР" />
+            <input type="file" name="files" multiple required />
+            <button type="submit">Загрузить файлы</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Сканирование каталога проекта</h2>
+        <p class="desc">Оставьте поле пустым или укажите относительный путь (например, <code>demo_files</code> или <code>Раздел_АР</code>).</p>
+        <form action="/upload/scan" method="post">
+          <div class="row">
+            <select name="project_id" required>
+              {% for p in projects %}
+                <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>
+                  {{ p.name }} ({{ p.code }})
+                </option>
+              {% endfor %}
+            </select>
+            <input type="text" name="folder_path" placeholder="demo_files" style="min-width: 280px;" />
+            <button class="secondary" type="submit">Сканировать каталог</button>
+          </div>
+        </form>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

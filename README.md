@@ -1,4 +1,4 @@
-# ПроектныйАрхив — Этапы 1–2 (10.10–29.10): Проектирование и создание проекта
+# ПроектныйАрхив — Этапы 1–3 (10.10–05.11): Проектирование, создание проекта и загрузка файлов
 
 Поэтапная загрузка проекта в репозиторий:
 `https://github.com/freedal1/dedup_project_Matevosov_ID_23_3`
@@ -12,5 +12,10 @@
 ### Этап 2 (16.10–29.10 — Создание проекта)
 - `app/core/config.py` — конфигурация приложения, пути до `dedup_local.db`, `storage/blobs/`, `storage/projects/`, `demo_files/` и настройки cookie-сессии.
 - `app/core/database.py` — подключение SQLAlchemy engine, `SessionLocal`, создание таблиц и генератор сессий `get_db()`.
-- `app/main.py` — каркас приложения FastAPI с `lifespan`, проверкой состояния БД и базовыми маршрутами `/health` и `/`.
-- `requirements.txt` — минимальные зависимости для запуска этапов 1–2.
+- `app/main.py` — приложение FastAPI с `lifespan`, маршрутами `/health`, `/`, `/upload`, `/upload/files`, `/upload/scan`.
+- `requirements.txt` — зависимости для запуска этапов 1–3.
+
+### Этап 3 (30.10–05.11 — Загрузка файлов)
+- `app/services/hashing.py` — потоковый расчёт `SHA-256` и детерминированный путь блока в CAS (`storage/blobs/<xx>/<hash>`).
+- `app/services/storage_service.py` — сохранение загруженных файлов через веб-интерфейс, рекурсивное сканирование каталогов (`demo_files/` или раздела проекта), учёт `FileBlob` с `ref_count`, метаданных `FileRecord` и версий.
+- `app/templates/upload.html` — страница загрузки файлов и сканирования каталога проекта.
