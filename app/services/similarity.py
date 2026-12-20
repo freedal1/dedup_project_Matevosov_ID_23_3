@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import re
 from difflib import SequenceMatcher
-from typing import Optional, Tuple
+from typing import Tuple
 
 VERSION_PATTERNS = [
     r"[\s._-]*v\d+(?:\.\d+)?",

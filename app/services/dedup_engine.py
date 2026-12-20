@@ -45,14 +45,12 @@ def analyze_project_duplicates(
     if not files:
         return []
 
-    # Очищаем предыдущие необработанные группы перед пересчётом
     db.query(DuplicateGroup).filter(DuplicateGroup.project_id == project_id).delete()
     db.flush()
 
     created_groups: List[DuplicateGroup] = []
     grouped_file_ids = set()
 
-    # 1. Точные дубликаты по SHA-256
     by_hash: Dict[str, List[FileRecord]] = defaultdict(list)
     for f in files:
         by_hash[f.sha256_hash].append(f)
@@ -76,7 +74,6 @@ def analyze_project_duplicates(
             grouped_file_ids.add(f.id)
         created_groups.append(grp)
 
-    # 2. Похожие редакции по нормализованному имени
     if include_similar:
         remaining = [f for f in files if f.id not in grouped_file_ids]
         visited = set()
@@ -103,7 +100,7 @@ def analyze_project_duplicates(
                 project_id=project_id,
                 group_type=GroupType.SIMILAR.value,
                 similarity_score=round(min(scores), 4) if scores else similarity_threshold,
-                reclaimable_bytes=0,  # версии не заменяются ссылками автоматически
+                reclaimable_bytes=0,
                 status="detected",
             )
             db.add(grp)
