@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import AsyncGenerator, List, Optional
 
 from fastapi import Depends, FastAPI, File, Form, Request, UploadFile
@@ -12,7 +11,8 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import SessionLocal, get_db, init_db
-from app.models import Project
+from app.models import DuplicateGroup, FileBlob, FileRecord, GroupType, Project
+from app.services.dedup_engine import analyze_project_duplicates
 from app.services.storage_service import save_uploaded_files, scan_directory_into_project
 
 
@@ -21,7 +21,6 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     init_db()
     db = SessionLocal()
     try:
-        # Создаём базовый проект по умолчанию, если таблица пустая
         if not db.query(Project).first():
             db.add(
                 Project(
@@ -36,11 +35,7 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
 
-app = FastAPI(
-    title=settings.app_name,
-    lifespan=lifespan,
-)
-
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
 templates = Jinja2Templates(directory=str(settings.templates_dir))
 
 
@@ -58,9 +53,9 @@ def healthcheck() -> dict[str, str]:
 def root() -> dict[str, str]:
     return {
         "project": settings.app_name,
-        "stage": "10.10-05.11 (design + setup + file upload & SHA-256)",
+        "stage": "10.10-12.11 (exact duplicates + CAS ref_count)",
         "upload_ui": "/upload",
-        "docs": "/docs",
+        "duplicates_ui": "/duplicates",
     }
 
 
@@ -81,12 +76,7 @@ def upload_page(
     return templates.TemplateResponse(
         request=request,
         name="upload.html",
-        context={
-            "projects": projects,
-            "selected_project": selected,
-            "message": message,
-            "error": error,
-        },
+        context={"projects": projects, "selected_project": selected, "message": message, "error": error},
     )
 
 
@@ -130,3 +120,62 @@ def upload_scan_submit(
         f"(новых блоков CAS: {stats['new_blobs']}, дубликатов по SHA-256: {stats['reused_blobs']})"
     )
     return RedirectResponse(url=f"/upload?project_id={proj.id}&message={msg}", status_code=302)
+
+
+@app.get("/duplicates", response_class=HTMLResponse)
+def duplicates_page(
+    request: Request,
+    project_id: Optional[int] = None,
+    message: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    projects = db.query(Project).order_by(Project.id.asc()).all()
+    selected = (
+        db.query(Project).filter(Project.id == project_id).first()
+        if project_id
+        else (projects[0] if projects else None)
+    )
+    blobs = db.query(FileBlob).order_by(FileBlob.id.asc()).all()
+    blob_refs = {b.id: b.ref_count for b in blobs}
+
+    groups_payload = []
+    reclaimable_total = 0
+    if selected:
+        groups = (
+            db.query(DuplicateGroup)
+            .filter(DuplicateGroup.project_id == selected.id, DuplicateGroup.group_type == GroupType.EXACT.value)
+            .order_by(DuplicateGroup.id.asc())
+            .all()
+        )
+        for g in groups:
+            reclaimable_total += g.reclaimable_bytes
+            g_files = (
+                db.query(FileRecord)
+                .filter(FileRecord.duplicate_group_id == g.id)
+                .order_by(FileRecord.id.asc())
+                .all()
+            )
+            groups_payload.append({"group": g, "files": g_files, "blob_refs": blob_refs})
+
+    return templates.TemplateResponse(
+        request=request,
+        name="duplicates.html",
+        context={
+            "projects": projects,
+            "selected_project": selected,
+            "groups": groups_payload,
+            "blobs": blobs,
+            "reclaimable_kb": round(reclaimable_total / 1024, 2),
+            "message": message,
+        },
+    )
+
+
+@app.post("/duplicates/analyze")
+def duplicates_analyze_submit(
+    project_id: int = Form(...),
+    db: Session = Depends(get_db),
+):
+    groups = analyze_project_duplicates(db, project_id=project_id, include_similar=False)
+    msg = f"Найдено групп точных дубликатов: {len(groups)}"
+    return RedirectResponse(url=f"/duplicates?project_id={project_id}&message={msg}", status_code=302)

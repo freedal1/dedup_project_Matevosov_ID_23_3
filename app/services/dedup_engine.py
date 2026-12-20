@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy.orm import Session
 
 from app.models import (
     DedupOperation,
     DuplicateGroup,
+    FileBlob,
     FileRecord,
     GroupType,
     OperationMode,
@@ -29,13 +30,25 @@ def _select_canonical_file(files: List[FileRecord]) -> FileRecord:
     )[0]
 
 
+def _sync_blob_ref_counts(db: Session) -> None:
+    """Пересчитывает ref_count для всех физических блоков CAS по актуальным ссылкам FileRecord."""
+    blobs = db.query(FileBlob).all()
+    if not blobs:
+        return
+    counts: Dict[int, int] = defaultdict(int)
+    for rec in db.query(FileRecord).filter(FileRecord.blob_id.isnot(None)).all():
+        counts[rec.blob_id] += 1
+    for blob in blobs:
+        blob.ref_count = counts.get(blob.id, 0)
+
+
 def analyze_project_duplicates(
     db: Session,
     project_id: int,
     similarity_threshold: float = 0.75,
     include_similar: bool = True,
 ) -> List[DuplicateGroup]:
-    """Группирует точные копии (SHA-256) и похожие версии файлов внутри проекта."""
+    """Группирует точные дубликаты по (size_bytes, sha256_hash) и похожие версии файлов."""
     files = (
         db.query(FileRecord)
         .filter(FileRecord.project_id == project_id)
@@ -45,17 +58,20 @@ def analyze_project_duplicates(
     if not files:
         return []
 
+    for f in files:
+        f.duplicate_group_id = None
     db.query(DuplicateGroup).filter(DuplicateGroup.project_id == project_id).delete()
     db.flush()
 
     created_groups: List[DuplicateGroup] = []
     grouped_file_ids = set()
 
-    by_hash: Dict[str, List[FileRecord]] = defaultdict(list)
+    # 1. Точные дубликаты по размеру и SHA-256
+    by_size_and_hash: Dict[Tuple[int, str], List[FileRecord]] = defaultdict(list)
     for f in files:
-        by_hash[f.sha256_hash].append(f)
+        by_size_and_hash[(f.size_bytes, f.sha256_hash)].append(f)
 
-    for _, group_files in by_hash.items():
+    for _, group_files in by_size_and_hash.items():
         if len(group_files) < 2:
             continue
         canonical = _select_canonical_file(group_files)
@@ -74,6 +90,7 @@ def analyze_project_duplicates(
             grouped_file_ids.add(f.id)
         created_groups.append(grp)
 
+    # 2. Похожие редакции по нормализованному имени (опционально)
     if include_similar:
         remaining = [f for f in files if f.id not in grouped_file_ids]
         visited = set()
@@ -118,25 +135,22 @@ def execute_deduplication(
     project_id: int,
     user_id: Optional[int],
     mode: str = OperationMode.DRY_RUN.value,
-    include_similar: bool = True,
+    include_similar: bool = False,
 ) -> DedupOperation:
-    """Выполняет расчёт (dry_run) или замену точных дубликатов ссылками (link_replace) со снимком."""
+    """Выполняет расчёт (dry_run) или замену точных дубликатов ссылками на единый file_blobs."""
     groups = (
         db.query(DuplicateGroup)
-        .filter(DuplicateGroup.project_id == project_id)
+        .filter(DuplicateGroup.project_id == project_id, DuplicateGroup.group_type == GroupType.EXACT.value)
         .order_by(DuplicateGroup.id.asc())
         .all()
     )
-    exact_groups = [g for g in groups if g.group_type == GroupType.EXACT.value]
-    if not include_similar:
-        groups = exact_groups
 
     snapshot: List[Dict[str, Any]] = []
     saved_bytes = 0
     duplicates_count = 0
     processed_count = 0
 
-    for grp in exact_groups:
+    for grp in groups:
         grp_files = (
             db.query(FileRecord)
             .filter(FileRecord.duplicate_group_id == grp.id)
@@ -146,6 +160,13 @@ def execute_deduplication(
         if len(grp_files) < 2:
             continue
         canonical = _select_canonical_file(grp_files)
+        canonical_blob = (
+            db.query(FileBlob).filter(FileBlob.sha256_hash == canonical.sha256_hash).first()
+            if canonical.sha256_hash
+            else None
+        )
+        target_blob_id = canonical_blob.id if canonical_blob else canonical.blob_id
+
         for f in grp_files:
             processed_count += 1
             if f.id == canonical.id:
@@ -162,9 +183,12 @@ def execute_deduplication(
                         "group_status": grp.status,
                     }
                 )
-                f.blob_id = canonical.blob_id
+                f.blob_id = target_blob_id
                 f.is_deduplicated = True
                 grp.status = "deduplicated"
+
+    if mode == OperationMode.LINK_REPLACE.value:
+        _sync_blob_ref_counts(db)
 
     op = DedupOperation(
         project_id=project_id,
@@ -183,7 +207,7 @@ def execute_deduplication(
 
 
 def rollback_operation(db: Session, operation_id: int) -> bool:
-    """Откатывает операцию link_replace по сохранённому JSON-снимку."""
+    """Откатывает операцию link_replace по сохранённому JSON-снимку и пересчитывает ref_count."""
     op = db.query(DedupOperation).filter(DedupOperation.id == operation_id).first()
     if not op or not op.snapshot_json or op.status == "rolled_back":
         return False
@@ -198,6 +222,7 @@ def rollback_operation(db: Session, operation_id: int) -> bool:
         if grp:
             grp.status = item.get("group_status", "detected")
 
+    _sync_blob_ref_counts(db)
     op.status = "rolled_back"
     db.commit()
     return True
