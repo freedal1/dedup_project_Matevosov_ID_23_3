@@ -30,7 +30,6 @@ SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expi
 
 
 def init_db() -> None:
-    """Создаёт каталоги хранилища и таблицы SQLite при первом запуске."""
     settings.storage_dir.mkdir(parents=True, exist_ok=True)
     settings.blobs_dir.mkdir(parents=True, exist_ok=True)
     settings.projects_dir.mkdir(parents=True, exist_ok=True)
@@ -38,7 +37,6 @@ def init_db() -> None:
 
 
 def get_db() -> Generator[Session, None, None]:
-    """Предоставляет сессию SQLAlchemy для запросов FastAPI."""
     db = SessionLocal()
     try:
         yield db

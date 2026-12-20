@@ -20,7 +20,6 @@ def _get_or_create_blob(
     data: bytes,
     blobs_dir: Optional[Path] = None,
 ) -> Tuple[FileBlob, bool]:
-    """Возвращает существующий блок (увеличивая ref_count) либо записывает новый в CAS."""
     target_blobs_dir = blobs_dir or settings.blobs_dir
     blob = db.query(FileBlob).filter(FileBlob.sha256_hash == sha256_hash).first()
     if blob:
@@ -52,13 +51,10 @@ def store_file_bytes(
     data: bytes,
     blobs_dir: Optional[Path] = None,
 ) -> Tuple[FileRecord, bool]:
-    """Индексирует файл в проекте с расчётом SHA-256, учётом версии и CAS-блока."""
     sha256_hash = compute_sha256_bytes(data)
     _, ext = os.path.splitext(filename)
     version_tag = extract_version_tag(filename)
-
     blob, is_new_blob = _get_or_create_blob(db, sha256_hash, data, blobs_dir=blobs_dir)
-
     record = FileRecord(
         project_id=project.id,
         blob_id=blob.id,
@@ -85,7 +81,6 @@ async def save_uploaded_files(
     files: List[UploadFile],
     blobs_dir: Optional[Path] = None,
 ) -> dict:
-    """Сохраняет список файлов, загруженных через веб-форму."""
     clean_section = section_name.strip().strip("/\\") or "Общий_раздел"
     saved_records: List[FileRecord] = []
     new_blobs = 0
@@ -95,12 +90,11 @@ async def save_uploaded_files(
         data = await upload.read()
         if not data:
             continue
-        logical_path = f"{clean_section}/{upload.filename}"
         rec, is_new = store_file_bytes(
             db=db,
             project=project,
             filename=upload.filename,
-            logical_path=logical_path,
+            logical_path=f"{clean_section}/{upload.filename}",
             data=data,
             blobs_dir=blobs_dir,
         )
@@ -120,29 +114,24 @@ def scan_directory_into_project(
     target_dir: Path,
     blobs_dir: Optional[Path] = None,
 ) -> dict:
-    """Рекурсивно сканирует каталог и индексирует найденные файлы в проект."""
     if not target_dir.exists() or not target_dir.is_dir():
         return {"scanned_count": 0, "new_blobs": 0, "reused_blobs": 0}
-
     scanned = 0
     new_blobs = 0
     for path in sorted(target_dir.rglob("*")):
         if not path.is_file() or path.name.startswith("."):
             continue
-        data = path.read_bytes()
-        rel_path = path.relative_to(target_dir).as_posix()
         _, is_new = store_file_bytes(
             db=db,
             project=project,
             filename=path.name,
-            logical_path=rel_path,
-            data=data,
+            logical_path=path.relative_to(target_dir).as_posix(),
+            data=path.read_bytes(),
             blobs_dir=blobs_dir,
         )
         scanned += 1
         if is_new:
             new_blobs += 1
-
     return {
         "scanned_count": scanned,
         "new_blobs": new_blobs,

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{% block title %}ПроектныйАрхив{% endblock %}</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f5; color: #162420; }
+    .layout { display: grid; grid-template-columns: 248px 1fr; min-height: 100vh; }
+    .sidebar { background: #0d2b22; color: #e9f2ee; padding: 22px 16px; display: flex; flex-direction: column; }
+    .brand { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+    .subtitle { font-size: 12px; color: #9ab3aa; margin-bottom: 24px; }
+    .nav-item { display: block; padding: 10px 12px; border-radius: 8px; color: #dbe7e2; text-decoration: none; margin-bottom: 4px; font-size: 14px; }
+    .nav-item:hover { background: rgba(255,255,255,0.08); }
+    .nav-item.active { background: rgba(255,255,255,0.16); font-weight: 600; color: #fff; }
+    .user-box { margin-top: auto; padding-top: 16px; border-top: 1px solid rgba(255,255,255,0.12); font-size: 13px; color: #c7d9d2; }
+    .user-box a { color: #f6c96e; text-decoration: none; }
+    .main { padding: 28px 36px; max-width: 1180px; }
+    .card { background: #fff; border: 1px solid #dce3df; border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-bottom: 20px; }
+    .metric { background: #fff; border: 1px solid #dce3df; border-radius: 12px; padding: 18px 20px; }
+    .metric .label { font-size: 12px; color: #5b6d66; margin-bottom: 6px; }
+    .metric .val { font-size: 24px; font-weight: 700; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+    input, select, button { padding: 9px 13px; border-radius: 8px; font-size: 14px; }
+    input, select { border: 1px solid #c5d0ca; background: #fff; }
+    button { border: none; background: #104535; color: #fff; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #e3ece7; color: #104535; }
+    button.danger { background: #9c2b2b; color: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid #e7ece9; }
+    th { color: #52645d; font-size: 12px; text-transform: uppercase; }
+    code { background: #eef3f0; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+    .badge.exact, .badge.completed { background: #e3f0ea; color: #0f4c38; }
+    .badge.similar { background: #fef3dc; color: #8c5a00; }
+    .badge.latest { background: #dff5e7; color: #116634; }
+    .badge.rolled_back { background: #f2e5e5; color: #8c2323; }
+    .alert { padding: 12px 16px; border-radius: 8px; background: #e6f4ee; color: #0e4a35; margin-bottom: 18px; font-size: 14px; }
+    .alert.error { background: #fdecec; color: #8c2323; }
+    h1 { margin: 0 0 8px; font-size: 24px; }
+    h2 { margin: 0 0 12px; font-size: 18px; }
+    p.desc { margin: 0 0 16px; color: #54665f; font-size: 14px; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">ПроектныйАрхив</div>
+      <div class="subtitle">Система дедупликации данных</div>
+      <a class="nav-item {% if active_page == 'dashboard' %}active{% endif %}" href="/">Дашборд</a>
+      <a class="nav-item {% if active_page == 'storage' %}active{% endif %}" href="/storage">Хранилище</a>
+      <a class="nav-item {% if active_page == 'upload' %}active{% endif %}" href="/upload">Загрузка и скан</a>
+      <a class="nav-item {% if active_page == 'duplicates' %}active{% endif %}" href="/duplicates">Группы дубликатов</a>
+      <a class="nav-item {% if active_page == 'deduplicate' %}active{% endif %}" href="/deduplicate">Правила и запуск</a>
+      <a class="nav-item {% if active_page == 'report' %}active{% endif %}" href="/report">Отчёт об экономии</a>
+      <a class="nav-item {% if active_page == 'operations' %}active{% endif %}" href="/operations">Журнал операций</a>
+      <a class="nav-item {% if active_page == 'admin' %}active{% endif %}" href="/admin">Администрирование</a>
+      <div class="user-box">
+        {% if current_user %}
+          <div><strong>{{ current_user.full_name }}</strong></div>
+          <div>Роль: <code>{{ current_user.role }}</code></div>
+          <div style="margin-top:6px;"><a href="/logout">Выйти</a></div>
+        {% else %}
+          <a href="/login">Войти в систему</a>
+        {% endif %}
+      </div>
+    </aside>
+    <main class="main">
+      {% if message %}<div class="alert">{{ message }}</div>{% endif %}
+      {% if error %}<div class="alert error">{{ error }}</div>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

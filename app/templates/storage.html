@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Хранилище — ПроектныйАрхив{% endblock %}
+{% block content %}
+<h1>Хранилище проектной организации</h1>
+<p class="desc">Индексированные файлы, контрольные суммы SHA-256 и ссылки на физические блоки <code>file_blobs</code>.</p>
+<div class="card">
+  <form method="get" action="/storage" class="row">
+    <select name="project_id">
+      {% for p in projects %}
+        <option value="{{ p.id }}" {% if selected_project and p.id == selected_project.id %}selected{% endif %}>{{ p.name }} ({{ p.code }})</option>
+      {% endfor %}
+    </select>
+    <input type="text" name="q" value="{{ q }}" placeholder="Поиск по имени файла..." />
+    <button type="submit">Показать</button>
+  </form>
+</div>
+<div class="card">
+  <table>
+    <thead><tr><th>Файл</th><th>Путь</th><th>Размер</th><th>Версия</th><th>SHA-256</th><th>blob_id</th><th>ref_count</th></tr></thead>
+    <tbody>
+      {% for f in files %}
+        <tr>
+          <td>{{ f.filename }}</td>
+          <td><code>{{ f.logical_path }}</code></td>
+          <td>{{ f.size_bytes }} Б</td>
+          <td>{{ f.version_tag }} {% if f.is_latest_version %}<span class="badge latest">Актуальная</span>{% endif %}</td>
+          <td><code>{{ f.sha256_hash[:12] }}...</code></td>
+          <td>{{ f.blob_id or "—" }}</td>
+          <td>{{ blob_refs.get(f.blob_id, "—") }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7">Файлы не найдены.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

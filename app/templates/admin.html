@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Администрирование — ПроектныйАрхив{% endblock %}
+{% block content %}
+<h1>Администрирование</h1>
+<p class="desc">Управление пользователями, ролями RBAC и проектами хранилища.</p>
+<div class="card">
+  <h2>Добавить проект</h2>
+  <form action="/admin/projects" method="post" class="row">
+    <input type="text" name="code" placeholder="Код (PRJ-NEW-02)" required />
+    <input type="text" name="name" placeholder="Название проекта" required style="min-width:260px;" />
+    <button type="submit">Создать проект</button>
+  </form>
+</div>
+<div class="card">
+  <h2>Пользователи и роли</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Логин</th><th>ФИО</th><th>Роль</th><th>Создан</th></tr></thead>
+    <tbody>
+      {% for u in users %}
+        <tr>
+          <td>{{ u.id }}</td>
+          <td><code>{{ u.username }}</code></td>
+          <td>{{ u.full_name }}</td>
+          <td><span class="badge exact">{{ u.role }}</span></td>
+          <td>{{ u.created_at.strftime("%Y-%m-%d") if u.created_at else "—" }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="card">
+  <h2>Проекты в системе</h2>
+  <table>
+    <thead><tr><th>ID</th><th>Код</th><th>Название</th><th>Каталог</th></tr></thead>
+    <tbody>
+      {% for p in projects %}
+        <tr>
+          <td>{{ p.id }}</td>
+          <td><code>{{ p.code }}</code></td>
+          <td>{{ p.name }}</td>
+          <td><code>{{ p.storage_dir }}</code></td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endblock %}

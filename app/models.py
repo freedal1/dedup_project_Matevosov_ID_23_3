@@ -78,7 +78,7 @@ class DuplicateGroup(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
-    group_type: Mapped[str] = mapped_column(String(16), nullable=False)  # exact | similar
+    group_type: Mapped[str] = mapped_column(String(16), nullable=False)
     similarity_score: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
     reclaimable_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="detected", nullable=False)
@@ -118,7 +118,7 @@ class DedupOperation(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), nullable=False, index=True)
     executed_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id"), nullable=True)
-    mode: Mapped[str] = mapped_column(String(24), nullable=False)  # report_only | link_replace
+    mode: Mapped[str] = mapped_column(String(24), nullable=False)
     processed_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     duplicates_found: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     saved_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

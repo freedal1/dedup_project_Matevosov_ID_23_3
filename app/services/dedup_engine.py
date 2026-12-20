@@ -20,7 +20,6 @@ from app.services.similarity import compute_similarity, version_rank
 
 
 def _normalize_mode(mode: str) -> str:
-    """Нормализует режим операции: report_only / dry_run -> report_only, link_replace -> link_replace."""
     cleaned = (mode or "").strip().lower()
     if cleaned in {OperationMode.DRY_RUN.value, OperationMode.REPORT_ONLY.value}:
         return OperationMode.REPORT_ONLY.value
@@ -30,7 +29,6 @@ def _normalize_mode(mode: str) -> str:
 
 
 def _select_canonical_file(files: List[FileRecord]) -> FileRecord:
-    """Выбирает актуальную (эталонную) копию: приоритет у ранга версии, даты и меньшего id."""
     return sorted(
         files,
         key=lambda f: (
@@ -43,7 +41,6 @@ def _select_canonical_file(files: List[FileRecord]) -> FileRecord:
 
 
 def _sync_blob_ref_counts(db: Session) -> None:
-    """Пересчитывает ref_count для всех физических блоков CAS по актуальным ссылкам FileRecord."""
     blobs = db.query(FileBlob).all()
     if not blobs:
         return
@@ -57,8 +54,7 @@ def _sync_blob_ref_counts(db: Session) -> None:
 def _blob_path_for(rec: FileRecord, blobs_map: Dict[int, FileBlob]) -> Optional[Path]:
     if not rec.blob_id or rec.blob_id not in blobs_map:
         return None
-    blob = blobs_map[rec.blob_id]
-    return settings.storage_dir / blob.storage_path
+    return settings.storage_dir / blobs_map[rec.blob_id].storage_path
 
 
 def analyze_project_duplicates(
@@ -67,7 +63,6 @@ def analyze_project_duplicates(
     similarity_threshold: float = 0.75,
     include_similar: bool = True,
 ) -> List[DuplicateGroup]:
-    """Группирует точные дубликаты (размер + SHA-256) и похожие версии (имя, размер, содержимое)."""
     files = (
         db.query(FileRecord)
         .filter(FileRecord.project_id == project_id)
@@ -76,7 +71,6 @@ def analyze_project_duplicates(
     )
     if not files:
         return []
-
     for f in files:
         f.duplicate_group_id = None
     db.query(DuplicateGroup).filter(DuplicateGroup.project_id == project_id).delete()
@@ -168,7 +162,6 @@ def execute_deduplication(
     mode: str = OperationMode.REPORT_ONLY.value,
     include_similar: bool = False,
 ) -> DedupOperation:
-    """Выполняет расчёт отчёта (report_only) или замену дубликатов ссылками (link_replace) со снимком."""
     normalized_mode = _normalize_mode(mode)
     groups = (
         db.query(DuplicateGroup)
@@ -176,7 +169,6 @@ def execute_deduplication(
         .order_by(DuplicateGroup.id.asc())
         .all()
     )
-
     snapshot: List[Dict[str, Any]] = []
     saved_bytes = 0
     duplicates_count = 0
@@ -192,11 +184,7 @@ def execute_deduplication(
         if len(grp_files) < 2:
             continue
         canonical = _select_canonical_file(grp_files)
-        canonical_blob = (
-            db.query(FileBlob).filter(FileBlob.sha256_hash == canonical.sha256_hash).first()
-            if canonical.sha256_hash
-            else None
-        )
+        canonical_blob = db.query(FileBlob).filter(FileBlob.sha256_hash == canonical.sha256_hash).first()
         target_blob_id = canonical_blob.id if canonical_blob else canonical.blob_id
 
         for f in grp_files:
@@ -239,11 +227,9 @@ def execute_deduplication(
 
 
 def rollback_operation(db: Session, operation_id: int) -> bool:
-    """Откатывает операцию link_replace по JSON-снимку и пересчитывает ref_count."""
     op = db.query(DedupOperation).filter(DedupOperation.id == operation_id).first()
     if not op or not op.snapshot_json or op.status == "rolled_back":
         return False
-
     items: List[Dict[str, Any]] = json.loads(op.snapshot_json)
     for item in items:
         f = db.query(FileRecord).filter(FileRecord.id == item["file_id"]).first()
@@ -253,7 +239,6 @@ def rollback_operation(db: Session, operation_id: int) -> bool:
         grp = db.query(DuplicateGroup).filter(DuplicateGroup.id == item["group_id"]).first()
         if grp:
             grp.status = item.get("group_status", "detected")
-
     _sync_blob_ref_counts(db)
     op.status = "rolled_back"
     db.commit()
